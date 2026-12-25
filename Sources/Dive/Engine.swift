@@ -817,13 +817,19 @@ private final class NoBrain: Brain {
         let front = Front.current() ?? Front.behind().map { Front(pid: $0.processIdentifier, name: $0.localizedName ?? "App", bundle: $0.bundleIdentifier ?? "") }
         guard let front else { return VoiceTools.screen(app: "", targets: [], text: []) }
         // Sensitive apps and private windows never go to the voice model.
-        if Privacy.isSensitiveApp(bundle: front.bundle, name: front.name) || Privacy.isPrivateWindow(title: await screen.title(front)) {
+        if await isProtected(front) {
             return "\(front.name) is protected, so OsmoDive does not read it out."
         }
         do { try await settle(Safety.enforceExplicit(.allow, step: .read, target: nil, app: front.name)) }
         catch { return "The owner did not allow reading \(front.name)." }
         guard let shot = await screen.scan(front) else { return VoiceTools.screen(app: "", targets: [], text: []) }
         return VoiceTools.screen(app: shot.app, targets: shot.targets, text: await screen.words(front))
+    }
+
+    private func isProtected(_ front: Front) async -> Bool {
+        if Privacy.isSensitiveApp(bundle: front.bundle, name: front.name) { return true }
+        let title = await screen.title(front)
+        return Privacy.isPrivateWindow(title: title)
     }
 
     func reply(_ yes: Bool) {
@@ -1221,7 +1227,7 @@ private final class NoBrain: Brain {
         }
         try await reclaim()
         guard let front = await here() else { throw DiveError("No app in front.") }
-        if Privacy.isSensitiveApp(bundle: front.bundle, name: front.name) || Privacy.isPrivateWindow(title: await screen.title(front)) {
+        if await isProtected(front) {
             throw DiveError("OsmoDive never reads password managers, authenticators, or private windows.")
         }
         if let shot = await early?.value, shot.pid == front.pid, shot.hasPage || awake.contains(front.pid) { mark.scan = shot.ms; return shot }
@@ -1549,7 +1555,9 @@ private final class NoBrain: Brain {
 
     /// The text of the window that was scanned, not of whatever is in front now.
     private func words(_ shot: Shot) async -> [String] {
-        if Privacy.isSensitiveApp(bundle: shot.bundle, name: shot.app) || Privacy.isPrivateWindow(title: await screen.title(shot.pid)) { return [] }
+        if Privacy.isSensitiveApp(bundle: shot.bundle, name: shot.app) { return [] }
+        let title = await screen.title(shot.pid)
+        if Privacy.isPrivateWindow(title: title) { return [] }
         if let p = panel { return await screen.words(p) }
         if let h = job.home, h.pid == shot.pid { return await screen.words(h) }
         return await screen.words(shot.pid)

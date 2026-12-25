@@ -46,7 +46,7 @@ jobs:
           rc=$?
           cat build.log
           if [ "$rc" -ne 0 ]; then
-            grep -E "error:|fatal error:" build.log | head -n 15 | while IFS= read -r line; do echo "::error::$line"; done
+            grep -E "error:|fatal error:" build.log | grep -v "^[[:space:]]*|" | head -n 10 | while IFS= read -r line; do echo "::error::$line"; done
             tail -n 10 build.log | while IFS= read -r line; do echo "::error::$line"; done
           fi
           rm -f build.log
@@ -58,7 +58,7 @@ jobs:
           rc=$?
           cat test.log
           if [ "$rc" -ne 0 ]; then
-            grep -E "error:|✘|failed|Expectation failed|Issue recorded" test.log | head -n 20 | while IFS= read -r line; do echo "::error::$line"; done
+            grep -E "error:|✘|failed|Expectation failed|Issue recorded" test.log | grep -v "^[[:space:]]*|" | head -n 10 | while IFS= read -r line; do echo "::error::$line"; done
             tail -n 10 test.log | while IFS= read -r line; do echo "::error::$line"; done
           fi
           rm -f test.log
