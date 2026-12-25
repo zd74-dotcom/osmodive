@@ -6,13 +6,13 @@ import Foundation
 public enum Analytics {
     /// The PostHog project key. It is a public ingestion key by PostHog's design: it can only add events, never read them.
     /// A build can set its own with the `OsmoDivePostHogKey` entry in Info.plist.
-    public static let projectKey = "phc_DoNxPSLsPmXtzX4HbZ7Z4LE4P37P7AKyo6HbkRoKbcz8"
+    public static let projectKey = ""
     public static let endpoint = URL(string: "https://us.i.posthog.com/batch/")!
-    public static let privacyLink = URL(string: "https://github.com/shreyvaughn/osmodive#privacy-and-analytics")!
+    public static let privacyLink = URL(string: "https://github.com/zd74-dotcom/osmodive#privacy-and-analytics")!
     /// The settings switch and the one plain line under it.
     public static let toggleTitle = "Share anonymous usage data"
-    public static let toggleNote = "Sends timings, errors and which features you use. Never your words, speech, screen, app names or files."
-    public static let notice = "OsmoDive sends anonymous usage data to help us improve it. No prompts, speech or screen content. Turn off in Settings."
+    public static let toggleNote = "Off by default. Sends timings, errors and which features you use only if a custom key is built in and you opt in. Never your words, speech, screen, app names or files."
+    public static let notice = "Telemetry is off by default in this macOS privacy fork."
     /// Most events kept while offline. Older ones are dropped first.
     public static let mostQueued = 500
     public static let batchSize = 100
@@ -29,11 +29,11 @@ public enum Analytics {
     /// Every property any event may carry, and what its value may look like.
     public static let rules: [String: Rule] = [
         "app": .oneOf(["osmodive"]),
-        "platform": .oneOf(["macos", "windows"]),
+        "platform": .oneOf(["macos"]),
         "version": .token(32),
-        "os": .oneOf(["macos", "windows"]),
+        "os": .oneOf(["macos"]),
         "os_version": .token(24),
-        "arch": .oneOf(["arm64", "x86_64", "x64", "x86", "arm"]),
+        "arch": .oneOf(["arm64", "x86_64"]),
         "engine": .oneOf(["parakeet", "whisper", "apple", "none"]),
         "ai_provider": .oneOf(["claude", "chatgpt", "local", "api"]),
         "language": .token(3),

@@ -78,6 +78,10 @@ final class MonoAt {
     func toggle(_ engine: Engine) { live ? stop("Voice conversation ended") : start(engine) }
 
     func start(_ engine: Engine) {
+        guard engine.voiceAgentEnabled, engine.aiEnabled else {
+            state = "Third-party voice agents are disabled. Grant explicit permission in Settings."
+            return
+        }
         let choice = VoiceChoice.saved
         guard choice.provider != .local else { return }
         stop(nil)
@@ -98,7 +102,9 @@ final class MonoAt {
                 guard await AVCaptureDevice.requestAccess(for: .audio) else { throw DiveError("Enable Microphone for OsmoDive under Privacy & Security.") }
                 var request: URLRequest
                 if choice.provider == .elevenlabs, !key.isEmpty {
-                    let (data, response) = try await URLSession(configuration: .ephemeral).data(for: VoiceWire.signedURLRequest(agent: choice.agent, key: key))
+                    let signedSession = URLSession(configuration: .ephemeral, delegate: VoiceNoRedirects(), delegateQueue: nil)
+                    defer { signedSession.finishTasksAndInvalidate() }
+                    let (data, response) = try await signedSession.data(for: VoiceWire.signedURLRequest(agent: choice.agent, key: key))
                     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                     guard code == 200 else { throw VoiceError("ElevenLabs did not accept the key or the agent ID (HTTP \(code)).") }
                     request = try VoiceWire.socket(choice, key: key, signed: VoiceWire.signedURL(from: data))
@@ -214,6 +220,10 @@ final class MonoAt {
 
     private func run(_ call: VoiceCall) async {
         guard let engine, live else { return }
+        guard engine.voiceAgentEnabled, engine.aiEnabled else {
+            stop("Third-party voice agents are disabled.")
+            return
+        }
         let gen = generation
         // The provider may write the owner's words down a moment after the call. Wait for this turn's transcript, briefly.
         if call.name == "do" || call.name == "read_screen" {
@@ -232,8 +242,6 @@ final class MonoAt {
             reply = n > 0 ? "Stopped \(n) of your requests." : "None of your requests were running. The owner's own requests are theirs to stop."
         case .status: reply = engine.voiceStatus()
         case .readScreen:
-            // The owner sees each time their screen goes to the provider.
-            engine.finish("Read the screen for \(provider.title)")
             reply = await engine.voiceScreen()
         case .start(let request, let owner):
             if let id = engine.voiceRequest(request, owner: owner) {
@@ -354,5 +362,12 @@ final class MonoAt {
     private func hush() {
         player?.stop(); player?.play()
         playingUntil = 0
+    }
+}
+
+private final class VoiceNoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse, newRequest _: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

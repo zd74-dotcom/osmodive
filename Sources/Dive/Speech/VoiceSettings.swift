@@ -23,8 +23,16 @@ struct VoiceSettings<M: DiveModel>: View {
     }
 
     var body: some View {
+        let lockedByAI = !engine.aiEnabled || AgentPermission.forcedOff()
         VStack(alignment: .leading, spacing: Space.s) {
             SettingsSection("Voice", footer: footer) {
+                ToggleRow(title: "Allow third-party voice agent", symbol: "checkmark.shield.fill", tint: .orange,
+                          detail: AgentPermission.forcedOff() ? "Locked off: OSMODIVE_NO_AI is set."
+                                : !engine.aiEnabled ? "Enable explicit AI permission in AI Model first."
+                                : "Off by default. Lets a third-party speech-to-speech agent submit requests (always asks before actions).",
+                          isOn: Binding(get: { engine.voiceAgentEnabled }, set: { engine.setVoiceAgentEnabled($0) }))
+                    .disabled(lockedByAI)
+                RowDivider()
                 SettingRow("Voice", symbol: "person.wave.2.fill", tint: .pink,
                            detail: draft.provider == .local ? "OsmoDive hears you and answers on this Mac." : "Talk with a voice model that uses OsmoDive for you.",
                            badge: draft.provider == .local ? nil : "Beta") {
@@ -49,13 +57,18 @@ struct VoiceSettings<M: DiveModel>: View {
             HStack(spacing: Space.m) {
                 if let line = [link.state, message].first(where: { !$0.isEmpty }) {
                     Text(line).font(.rowDetail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if draft.provider != .local && !engine.voiceAgentEnabled {
+                    Text("Turn on “Allow third-party voice agent” above before saving or starting a third-party voice agent.")
+                        .font(.rowDetail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 if draft != saved || !key.isEmpty {
                     Button("Save") { save() }.buttonStyle(.borderedProminent).tint(.dive)
+                        .disabled(draft.provider != .local && !engine.voiceAgentEnabled)
                 } else if draft.provider != .local {
                     Button(link.live ? "End Conversation" : "Start Talking") { engine.toggleVoice() }
                         .buttonStyle(.borderedProminent).tint(link.live ? .red : .dive)
+                        .disabled(!link.live && (!engine.voiceAgentEnabled || !engine.aiEnabled))
                 }
             }
         }
@@ -82,6 +95,10 @@ struct VoiceSettings<M: DiveModel>: View {
 
     private func save() {
         do {
+            if draft.provider != .local && !engine.voiceAgentEnabled {
+                message = "Grant explicit third-party voice agent permission first."
+                return
+            }
             try draft.check()
             if !key.isEmpty, let host = draft.provider.host { try KeyStore.save(key.trimmed, for: host); key = ""; checkKey() }
             if link.live { link.stop("Voice conversation ended: the setting changed.") }

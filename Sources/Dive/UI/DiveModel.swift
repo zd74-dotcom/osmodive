@@ -9,7 +9,11 @@ import SwiftUI
     var handsFree: Bool { get }
     func switchHandsFree(_ on: Bool)
     var nameOnly: Bool { get set }
-    var asks: Bool { get set }
+    var asks: Bool { get }
+    var aiEnabled: Bool { get }
+    func setAIEnabled(_ on: Bool)
+    var voiceAgentEnabled: Bool { get }
+    func setVoiceAgentEnabled(_ on: Bool)
     var eyes: Bool { get }
     func setEyes(_ on: Bool)
     func calibrate()
@@ -69,7 +73,11 @@ extension Engine: DiveModel {
     let talkKey = TalkKey()
     @Published var handsFree = false
     @Published var nameOnly = false
-    @Published var asks = true
+    let asks = true
+    @Published var aiEnabled = false
+    @Published var voiceAgentEnabled = false
+    func setAIEnabled(_ on: Bool) { aiEnabled = on; if !on { voiceAgentEnabled = false } }
+    func setVoiceAgentEnabled(_ on: Bool) { voiceAgentEnabled = aiEnabled && on }
     @Published var eyes = false
     @Published var showEyes = false
     @Published var pictures = false

@@ -46,7 +46,9 @@ for old in "/Applications/Dive.app" "/Applications/Osmo Dive.app"; do
   fi
 done
 [ -n "$DIVE_SIGN_IDENTITY" ] || echo "Signed without a certificate: macOS will ask for the permissions again after each update."
-# The app updates itself from this clone: "Update" runs git pull --ff-only and this script again.
+# The app updates itself from this clone: "Update" verifies ownership/remote/cleanliness before pulling.
 mkdir -p ~/Library/Application\ Support/OsmoDive
+chmod 700 ~/Library/Application\ Support/OsmoDive
 print -r -- "$PWD" > ~/Library/Application\ Support/OsmoDive/source
+chmod 600 ~/Library/Application\ Support/OsmoDive/source
 open "/Applications/OsmoDive.app"

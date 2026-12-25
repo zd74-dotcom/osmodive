@@ -67,7 +67,7 @@ import SwiftUI
             ("window-ai-local-none", window(model { $0.ai = ModelChoice(.local, address: "http://localhost:11434/v1") }, .ai, height: 840, connections: Connections(claude: .ready, chatgpt: .missing, local: nil))),
             ("window-actions", window(model(), .actions, height: 720)),
             ("window-actions-simultaneous-off", window(model { $0.simultaneous = false }, .actions, height: 720)),
-            ("window-actions-never-ask-no-screen", window(model { $0.asks = false; $0.pictures = true }, .actions, Permissions(trusted: true, sees: false, hears: nil))),
+            ("window-actions-no-screen", window(model { $0.pictures = true }, .actions, Permissions(trusted: true, sees: false, hears: nil))),
             ("window-general", window(model(), .general)),
             ("window-general-no-accessibility", window(model(), .general, Permissions(trusted: false, sees: true, hears: nil))),
             ("window-shortcut-1-default", window(model(), .listening, height: 760)),

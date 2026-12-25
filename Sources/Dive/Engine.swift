@@ -90,10 +90,15 @@ private final class NoBrain: Brain {
     @Published var question: String?
     @Published var listening = false
     @Published var visible = false
-    /// True: risky steps ask first. False: nothing asks. Password fields and dangerous shell text stay refused in both.
-    @Published var asks = UserDefaults.standard.object(forKey: "asks") as? Bool ?? true {
-        didSet { if !testing { UserDefaults.standard.set(asks, forKey: "asks") } }
-    }
+    /// Always asks for explicit user confirmation before any AI action. Never-ask mode is removed.
+    let asks = true
+    /// Default-deny opt-in for AI agent backends.
+    @Published private(set) var aiEnabled = AgentPermission.aiAllowed(UserDefaults.standard.object(forKey: AgentPermission.aiAllowedKey))
+    /// Default-deny opt-in for third-party speech-to-speech voice agents (also requires `aiEnabled`).
+    @Published private(set) var voiceAgentEnabled = AgentPermission.voiceAgentAllowed(
+        UserDefaults.standard.object(forKey: AgentPermission.voiceAgentAllowedKey),
+        aiAllowed: AgentPermission.aiAllowed(UserDefaults.standard.object(forKey: AgentPermission.aiAllowedKey))
+    )
 
     /// The microphone stays on and each pause ends a request. Always off at launch.
     @Published private(set) var handsFree = false
@@ -142,8 +147,8 @@ private final class NoBrain: Brain {
     private var ownerSaid: String { job.owner ?? job.text }
     /// The same with earlier words this request carries on from. A voice model's request counts only the owner's latest utterance.
     private var saidAll: String { job.owner ?? (job.earlier + " " + job.text) }
-    /// Requests from a voice model always ask before risky steps, also in "Never ask".
-    private var asking: Bool { asks || job.owner != nil }
+    /// Every AI action always asks for explicit user confirmation.
+    private var asking: Bool { true }
     /// The last eight requests, what came of them and where, for "no, the other one" and "go back and check that". Memory only, never on disk.
     private var talk: [(at: ContinuousClock.Instant, home: Front?, done: Done)] = []
     private var trail: [String] { get { job.trail } set { job.trail = newValue } }
@@ -211,24 +216,26 @@ private final class NoBrain: Brain {
     var running: Bool { !jobs.isEmpty }
 
     init() {
-        // A saved choice that no longer works stays chosen and says why. It never moves to another AI by itself.
+        // Default-deny: never connect to, detect, or warm any AI backend until explicitly enabled and saved.
         let choice = testing ? ModelChoice(.claude) : .saved
-        do { (fast, spare, strong) = try choice.brains(folder: Self.folder, apps: apps.names, key: choice.kind == .api ? KeyStore.read(choice.keyName) : nil) } catch {
-            let none = NoBrain(error)
-            (fast, spare, strong) = (none, none, NoBrain(error))
+        let allowed = AgentPermission.aiAllowed(UserDefaults.standard.object(forKey: AgentPermission.aiAllowedKey))
+        if allowed {
+            do { (fast, spare, strong) = try choice.brains(folder: Self.folder, apps: apps.names, key: choice.kind == .api ? KeyStore.read(choice.keyName) : nil) } catch {
+                let none = NoBrain(error)
+                (fast, spare, strong) = (none, none, NoBrain(error))
+            }
+        } else {
+            let err = DiveError("AI agents are disabled. Grant explicit permission in Settings > AI Model.")
+            let none = NoBrain(err)
+            (fast, spare, strong) = (none, none, NoBrain(err))
         }
         ai = choice
-        // First run: pick the first AI already set up on this Mac, Claude first. Nothing is saved until one works.
-        if !testing, UserDefaults.standard.data(forKey: "ai") == nil {
-            Task { @MainActor [weak self] in
-                guard let best = await Connections.detect().best, let self, UserDefaults.standard.data(forKey: "ai") == nil else { return }
-                if best == self.ai { ModelChoice.saved = best } else { try? self.use(best) }
-            }
-        }
-        status = "Hold \(talkKey.shortcut.name) and speak"
+        status = allowed ? "Hold \(talkKey.shortcut.name) and speak" : "AI agents are off. Grant permission in Settings > AI Model."
         if gaze.fit == nil { eyes = false }
-        fast.warm()
-        if spare !== fast { spare.warm() }
+        if allowed {
+            fast.warm()
+            if spare !== fast { spare.warm() }
+        }
         voice.parakeet = parakeet
         voice.locale = language.id
         voice.onText = { [weak self] t in if let self, self.listening, self.question == nil, !t.isEmpty { self.status = t } }
@@ -242,7 +249,7 @@ private final class NoBrain: Brain {
             if self.question == nil { if let left = self.jobs.last { self.status = left.line } else { self.finish(self.status) } }
         }
         mic.onSpeech = { [weak self] in
-            guard let self else { return }
+            guard let self, self.aiEnabled else { return }
             // A new request: the last one never got a clean end, and a stop was for that one.
             self.fresh()
             guard self.question == nil else { return }
@@ -272,17 +279,21 @@ private final class NoBrain: Brain {
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main, using: away)
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            let pid = app.processIdentifier, bundle = app.bundleIdentifier ?? ""
+            let pid = app.processIdentifier, bundle = app.bundleIdentifier ?? "", name = app.localizedName ?? ""
             Task { @MainActor in
                 if testing, let self { self.fronts.append("\(Int(self.released.duration(to: .now).ms)) \(bundle)") }
                 if pid != getpid() { self?.lastApp = app }
-                await self?.screen.prepare(pid, bundle)
+                if !Privacy.isSensitiveApp(bundle: bundle, name: name) {
+                    await self?.screen.prepare(pid, bundle)
+                }
             }
         }
-        // Browsers need about two seconds to answer the first time, so ask early.
+        // Browsers need about two seconds to answer the first time, so ask early (never for sensitive apps).
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != getpid() {
-            let pid = app.processIdentifier, bundle = app.bundleIdentifier ?? ""
-            if app.isActive || Screen.isBrowser(bundle) { Task { [screen] in await screen.prepare(pid, bundle) } }
+            let pid = app.processIdentifier, bundle = app.bundleIdentifier ?? "", name = app.localizedName ?? ""
+            if (app.isActive || Screen.isBrowser(bundle)) && !Privacy.isSensitiveApp(bundle: bundle, name: name) {
+                Task { [screen] in await screen.prepare(pid, bundle) }
+            }
             if app.isActive { lastApp = app }
         }
     }
@@ -292,6 +303,7 @@ private final class NoBrain: Brain {
     /// `microphone` is off only in the test that plays recorded words into the held key.
     func keyDown(microphone: Bool = true) {
         guard AXIsProcessTrusted() else { return finish("Turn on OsmoDive in System Settings, Privacy & Security, Accessibility") }
+        if question == nil && !aiEnabled { return finish("AI agents are disabled. Grant explicit permission in Settings > AI Model.") }
         if handsFree { return }
         fresh()
         if question == nil {
@@ -341,39 +353,19 @@ private final class NoBrain: Brain {
         if heldSince.duration(to: .now) < .seconds(8) { quietUntil = max(quietUntil, .now + .milliseconds(text.isEmpty ? 700 : 1500)) }
     }
 
-    /// The words so far. Opens the apps named first, and lets the AI think about the rest early.
+    /// The words so far. Speculative app launches and early AI calls are disabled in this fork so nothing runs without explicit permission.
     private func partial(_ text: String, paused: Bool) {
+        guard aiEnabled else { return }
         if handsFree, nameOnly, calledUntil < .now, OpenTalk.direct(text) == nil { return }
         // In instant mode the next words belong to the parts that already run.
         if running, handsFree, !speaker.isSpeaking, !said.open { holdStill(text) }
         defer { if instant { instantly(text, paused: paused) } }
         guard !running, hands == nil, question == nil, waiting.isEmpty, ahead.touches == touches else { ahead.miss = ahead.touches == touches ? "busy" : "touched"; return }
         if handsFree, speaker.isAudible, !mic.echoCancelled { ahead.miss = "speaking"; return }
-        fast.wake()
         let named = OpenTalk.direct(text), text = named ?? text
-        let key = text.searchKey, same = paused || key == ahead.last
-        ahead.last = key
+        ahead.last = text.searchKey
         if ahead.spot == nil, OpenTalk.points(text) { ahead.spot = spot() }
-        for lead in Live.opens(text).dropFirst(ahead.did.count) {
-            // A name that cannot grow into another app's name is enough. Otherwise wait for the next word or a pause.
-            guard let (url, exact) = apps.find(lead.name), exact, url.pathExtension == "app", let bundle = Bundle(url: url)?.bundleIdentifier,
-                  lead.closed || paused || (!apps.grows(lead.name) && lead.name.count > 3), fence.isEmpty || fence.contains(bundle),
-                  Safety.checkOpen(app: url.deletingPathExtension().lastPathComponent, bundle: bundle, alias: lead.name, request: text) == .allow else { break }
-            if ahead.did.isEmpty { stepAside() }
-            if testing { acts.append((.now, "opening \(lead.name)")) }
-            ahead.did.append("opened \(lead.name)"); ahead.names.append(lead.name.searchKey)
-            if ahead.at == nil { ahead.at = .now }
-            early?.cancel(); early = nil
-            let before = ahead.shot
-            ahead.shot = Task { [weak self, box = ahead.box] in
-                _ = await before?.value
-                guard let self, !Task.isCancelled, (try? await self.apps.open(url)) != nil else { return nil }
-                box.app = (url, bundle, .now, self.touches)
-                guard let front = Front.current() else { return nil }
-                return await self.screen.scan(front)
-            }
-        }
-        if same { guess(text, key, direct: named != nil) }
+        ahead.miss = "disabled"
     }
 
     /// At most three early plans for one request, and fewer with other AIs, since each one uses the owner's plan or money.
@@ -593,6 +585,7 @@ private final class NoBrain: Brain {
         else if let t = awakeToken { ProcessInfo.processInfo.endActivity(t); awakeToken = nil }
         watchEyes()
         guard on else { mic.stop(); return finish(message ?? "Hands-free off") }
+        guard aiEnabled else { return setHandsFree(false, "AI agents are disabled. Grant explicit permission in Settings > AI Model.") }
         guard Parakeet.installed else { return setHandsFree(false, "Hands-free needs the speech model. Set it up in the OsmoDive window first.") }
         guard AXIsProcessTrusted() else { setHandsFree(false); return finish("Turn on OsmoDive in System Settings, Privacy & Security, Accessibility") }
         show("Starting hands-free")
@@ -720,8 +713,47 @@ private final class NoBrain: Brain {
         return "\(title.contains("Wikipedia") ? title : "(other page)"), \(shot.items.count) controls in \(Int(shot.ms)) ms, complete \(shot.complete)"
     }
 
-    /// Changes the AI. The running request stops, and the conversation so far does not go to the new one.
+    /// True when the toggle/action came from physical hardware input rather than a synthetic CGEvent or background AXPress.
+    private func isHardwareActivation() -> Bool {
+        if let cg = NSApp.currentEvent?.cgEvent {
+            return AgentPermission.isHardwareEvent(sourcePID: cg.getIntegerValueField(.eventSourceUnixProcessID))
+        }
+        let recentMouse = min(
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown),
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
+        )
+        let recentKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+        return min(recentMouse, recentKey) < 1.0
+    }
+
+    /// Explicit default-deny opt-in switch for AI agent backends.
+    func setAIEnabled(_ on: Bool) {
+        if on, !isHardwareActivation() { return }
+        let allowed = AgentPermission.aiAllowed(on)
+        UserDefaults.standard.set(allowed, forKey: AgentPermission.aiAllowedKey)
+        aiEnabled = allowed
+        if !allowed {
+            UserDefaults.standard.set(false, forKey: AgentPermission.voiceAgentAllowedKey)
+            voiceAgentEnabled = false
+            VoiceLink.shared.stop("AI agents were turned off.")
+        }
+        restartAI()
+    }
+
+    /// Explicit opt-in switch for third-party speech-to-speech voice agents.
+    func setVoiceAgentEnabled(_ on: Bool) {
+        if on, !isHardwareActivation() { return }
+        let allowed = AgentPermission.voiceAgentAllowed(on, aiAllowed: aiEnabled)
+        UserDefaults.standard.set(allowed, forKey: AgentPermission.voiceAgentAllowedKey)
+        voiceAgentEnabled = allowed
+        if !allowed {
+            VoiceLink.shared.stop("Third-party voice agents were turned off.")
+        }
+    }
+
+    /// Changes the AI. Requires explicit AI permission. The running request stops, and the conversation so far does not go to the new one.
     func use(_ choice: ModelChoice) throws {
+        guard aiEnabled else { throw DiveError("Grant explicit AI permission in Settings > AI Model first.") }
         if choice.kind == .api, KeyStore.read(choice.keyName)?.isEmpty ?? true { throw DiveError("Paste the API key for this server first.") }
         let new = try choice.brains(folder: Self.folder, apps: apps.names, key: choice.kind == .api ? KeyStore.read(choice.keyName) : nil)
         stop()
@@ -735,11 +767,24 @@ private final class NoBrain: Brain {
         if !testing { ModelChoice.saved = choice }
     }
 
-    /// The AI sessions start again, such as after private mode changed what Claude Code may send. A running request stops.
+    /// The AI sessions start again, such as after private mode or explicit AI permission changed. A running request stops.
     func restartAI() {
         stop()
         fast.stop(); spare.stop(); strong.stop(); extra?.stop(); extra = nil
-        fast.warm(); if spare !== fast { spare.warm() }
+        if aiEnabled {
+            do {
+                (fast, spare, strong) = try ai.brains(folder: Self.folder, apps: apps.names, key: ai.kind == .api ? KeyStore.read(ai.keyName) : nil)
+                fast.warm()
+                if spare !== fast { spare.warm() }
+            } catch {
+                let none = NoBrain(error)
+                (fast, spare, strong) = (none, none, NoBrain(error))
+            }
+        } else {
+            let err = DiveError("AI agents are disabled. Grant explicit permission in Settings > AI Model.")
+            let none = NoBrain(err)
+            (fast, spare, strong) = (none, none, NoBrain(err))
+        }
     }
 
     func shutdown() { gaze.stop(); mic.stop(); stop(); fast.stop(); spare.stop(); strong.stop(); extra?.stop(); parakeet.stop() }
@@ -751,6 +796,7 @@ private final class NoBrain: Brain {
 
     /// Starts a request a voice model asked for. `owner` is what the owner said. Nil when it did not start, with the reason in `status`.
     func voiceRequest(_ text: String, owner: String) -> Int? {
+        guard voiceAgentEnabled, aiEnabled else { status = "Third-party voice agents require explicit permission in Settings."; return nil }
         guard question == nil, jobs.count < Self.most else { return nil }
         // A voice request never halts, corrects or takes over the owner's own requests.
         let bare = OpenTalk.direct(text) ?? text
@@ -782,15 +828,31 @@ private final class NoBrain: Brain {
     func voiceStatus() -> String { VoiceTools.status(running: jobs.map { ($0.id, $0.text, $0.line) }, waiting: waiting.count, question: question) }
     /// The app in front, or the one behind OsmoDive's own window.
     func voiceScreen() async -> String {
+        guard voiceAgentEnabled, aiEnabled else { return "Third-party voice agents are disabled." }
         let front = Front.current() ?? Front.behind().map { Front(pid: $0.processIdentifier, name: $0.localizedName ?? "App", bundle: $0.bundleIdentifier ?? "") }
         guard let front else { return VoiceTools.screen(app: "", targets: [], text: []) }
-        // Password apps never go to the voice model, the same as with pictures.
-        if Look.secret(front.bundle) { return "\(front.name) holds passwords, so OsmoDive does not read it out." }
+        // Sensitive apps and private windows never go to the voice model.
+        if await isProtected(front) {
+            return "\(front.name) is protected, so OsmoDive does not read it out."
+        }
+        do { try await settle(Safety.enforceExplicit(.allow, step: .read, target: nil, app: front.name)) }
+        catch { return "The owner did not allow reading \(front.name)." }
+        finish("Read the screen for the voice agent")
         guard let shot = await screen.scan(front) else { return VoiceTools.screen(app: "", targets: [], text: []) }
         return VoiceTools.screen(app: shot.app, targets: shot.targets, text: await screen.words(front))
     }
 
+    private func isProtected(_ front: Front) async -> Bool {
+        if Privacy.isSensitiveApp(bundle: front.bundle, name: front.name) { return true }
+        let title = await screen.title(front)
+        return Privacy.isPrivateWindow(title: title)
+    }
+
     func reply(_ yes: Bool) {
+        if yes, let cg = NSApp.currentEvent?.cgEvent,
+           !AgentPermission.isHardwareEvent(sourcePID: cg.getIntegerValueField(.eventSourceUnixProcessID)) {
+            return
+        }
         question = nil
         grace = .now + .milliseconds(700)
         answer?.resume(returning: yes); answer = nil
@@ -801,12 +863,16 @@ private final class NoBrain: Brain {
         // A queued request starts by itself. The owner may be saying something else at that moment.
         if !queued { if let release { released = release }; heardAt = .now }
         if question != nil {
+            if voice { return }
             let yes = OpenTalk.approves(text)
             return reply(yes)
         }
         if !queued, !voice, closeLive(text) { return }
         let named = OpenTalk.direct(text), text = named ?? text
         if running, OpenTalk.kind(text) == .stop { return halt() }
+        if !aiEnabled {
+            return finish("AI agents are disabled. Grant explicit permission in Settings > AI Model.")
+        }
         // People repeat themselves when nothing seems to happen. Doing it twice could send a message twice.
         var r = router
         if jobs.contains(where: { $0.text.searchKey == text.searchKey || Clauses.same($0.whole, text) }) || waiting.contains(where: { $0.searchKey == text.searchKey }),
@@ -906,7 +972,7 @@ private final class NoBrain: Brain {
         if fast === spare { return fast }
         let used = jobs.filter { $0 !== job }.compactMap(\.brain)
         // Made when a second request starts, so a third one does not wait for a slow first turn.
-        if extra == nil, !used.isEmpty { extra = try? ai.brains(folder: Self.folder, apps: apps.names, key: nil).fast; extra?.warm() }
+        if aiEnabled, extra == nil, !used.isEmpty { extra = try? ai.brains(folder: Self.folder, apps: apps.names, key: nil).fast; extra?.warm() }
         let free: [Brain] = [fast, spare, extra].compactMap { $0 }.filter { b in !used.contains { $0 === b } }
         return free.first { $0 !== busy } ?? free.first ?? fast
     }
@@ -1028,6 +1094,7 @@ private final class NoBrain: Brain {
     // MARK: deciding
 
     private func work(_ text: String, early: Task<Shot?, Never>?, ahead: Ahead, heard: ContinuousClock.Instant) async throws {
+        guard aiEnabled else { throw DiveError("AI agents are disabled. Grant explicit permission in Settings > AI Model.") }
         reclaimed = 0
         var early = ahead.shot ?? early
         lastTiming = [:]; unread = ""; planned = []; clicked = []
@@ -1075,6 +1142,8 @@ private final class NoBrain: Brain {
             guard let front = current() else { throw DiveError("No app in front.") }
             if let hit = await screen.scan(front)?.items.last(where: { $0.target.rect.contains(Input.pointer) }) {
                 try await gate(.click(1), hit.target, nil, front.bundle)
+            } else {
+                try await settle(Safety.enforceExplicit(.allow, step: .click(1), target: nil, app: front.name))
             }
             try Task.checkCancellation()
             try Input.click(Input.pointer, count: count, right: right)
@@ -1174,6 +1243,9 @@ private final class NoBrain: Brain {
         }
         try await reclaim()
         guard let front = await here() else { throw DiveError("No app in front.") }
+        if await isProtected(front) {
+            throw DiveError("OsmoDive never reads password managers, authenticators, or private windows.")
+        }
         if let shot = await early?.value, shot.pid == front.pid, shot.hasPage || awake.contains(front.pid) { mark.scan = shot.ms; return shot }
         var found = await screen.scan(front)
         // A window that is still loading lists only its menu bar. Planning from that ends the request too early.
@@ -1265,6 +1337,7 @@ private final class NoBrain: Brain {
     }
 
     private func plan(_ request: String, _ first: Shot, did: [String] = [], guess: Guess? = nil, pointing: String = "") async throws {
+        guard aiEnabled else { throw DiveError("AI agents are disabled. Grant explicit permission in Settings > AI Model.") }
         mark.lane = ai.kind.rawValue
         let named = job.direct
         var history = did { didSet { trail = history } }
@@ -1468,12 +1541,16 @@ private final class NoBrain: Brain {
                     next = (turn, read, brain, brain.lines(for: turn), .now)
                 } : nil)
             } else { shot = try await look() }
-            if reading { for line in await words(shot) where !text.contains(line) { text.append(line) } }
+            if reading {
+                try await settle(Safety.enforceExplicit(.allow, step: .read, target: nil, app: shot.app))
+                for line in await words(shot) where !text.contains(line) { text.append(line) }
+            }
             job.picture = nil
             if let whole = seeing {
                 do {
                     guard pictures else { throw Miss("pictures are switched off. The owner can switch on Look at pictures in the OsmoDive window") }
                     guard job.looks < Glimpse.most else { throw Miss("no more pictures for this request") }
+                    try await settle(Safety.enforceExplicit(.allow, step: .see(whole: whole), target: nil, app: shot.app))
                     job.looks += 1; show("Looking at the screen")
                     job.seen = Look.windows()
                     let picture = try await Look.take(shot.pid, shot.window, whole: whole && !testing)
@@ -1494,6 +1571,9 @@ private final class NoBrain: Brain {
 
     /// The text of the window that was scanned, not of whatever is in front now.
     private func words(_ shot: Shot) async -> [String] {
+        if Privacy.isSensitiveApp(bundle: shot.bundle, name: shot.app) { return [] }
+        let title = await screen.title(shot.pid)
+        if Privacy.isPrivateWindow(title: title) { return [] }
         if let p = panel { return await screen.words(p) }
         if let h = job.home, h.pid == shot.pid { return await screen.words(h) }
         return await screen.words(shot.pid)
@@ -1507,8 +1587,8 @@ private final class NoBrain: Brain {
             throw DiveError("I did not click “\(target.label.prefix(40))” for a voice request. Say the text itself.")
         }
         let raw = Safety.check(step, target: target, focus: focus, bundle: bundle)
-        var verdict = Safety.detailed(raw, detail)
         let app = job.home?.name ?? "this app"
+        var verdict = Safety.enforceExplicit(Safety.detailed(raw, detail), step: step, target: target, app: app)
         // For a voice request the owner sees what it typed, such as the recipient and the message, before it sends.
         if job.owner != nil, case .confirm(let ask) = verdict, !job.typed.isEmpty {
             // Every address and number it typed, in full, so none hides in a long message.
@@ -1518,18 +1598,15 @@ private final class NoBrain: Brain {
             verdict = .confirm(ask + more)
         }
         if said.waits(job.live, step, raw) { try await waitTalk() }
-        if !asking, case .confirm = verdict, Safety.runsCode(bundle), !Safety.meantCode(app: app, bundle: bundle, start: job.start, request: saidAll) {
-            throw DiveError("I did not type or click in \(app), because you did not name it. Say its name if you want that.")
-        }
         let keep = Safety.keepsQuestion(step, target: target, focus: focus, words: job.owner.map { [$0] } ?? [request, job.earlier])
         try await settle(verdict, keep: keep)
     }
 
     private func settle(_ verdict: Verdict, keep: Bool = false) async throws {
-        // Also in the mode that never asks: the owner may still say "no".
+        // Always wait for the owner to finish speaking before asking.
         if verdict != .allow { try await waitTalk() }
-        // Voice requests always ask (`asking`); an unasked send keeps its question in Never ask (`keep`).
-        switch verdict.inMode(asks: asking || keep) {
+        // Every AI action requires explicit confirmation; Never-ask mode is removed.
+        switch verdict.inMode(asks: true) {
         case .allow: return
         case .deny(let why): throw DiveError(why)
         case .confirm(let ask):
@@ -1667,7 +1744,7 @@ private final class NoBrain: Brain {
             guard let app = NSRunningApplication(processIdentifier: place.pid), let win = await screen.window(place.pid, at: place.rect) else { throw Miss("I cannot tell which window that is. It moved, closed, or another window of the app has the same place. Use windows for a new list.") }
             let goal = Front(pid: place.pid, name: place.app, bundle: app.bundleIdentifier ?? "", window: win)
             // Text on a screen must not be able to pick the window: the owner named the app, or said where it is.
-            try await settle(Safety.checkWindow(app: goal.name, bundle: goal.bundle, request: saidAll))
+            try await settle(Safety.enforceExplicit(Safety.checkWindow(app: goal.name, bundle: goal.bundle, request: saidAll), step: step, target: nil, app: goal.name))
             panel = nil; opened = nil; lastHands = -1
             mark.acted(since: job.released)
             try await bring(goal)
@@ -1710,6 +1787,7 @@ private final class NoBrain: Brain {
             try Input.key(keys); mark.acted(since: job.released)
             return "pressed \(keys.joined(separator: "+"))"
         case .scroll(let lines):
+            try await settle(Safety.enforceExplicit(.allow, step: step, target: nil, app: front.name))
             let window = shot?.window ?? .infinite
             try same(front)
             mark.acted(since: job.released)
@@ -1721,9 +1799,11 @@ private final class NoBrain: Brain {
             }
             return "scrolled \(lines)"
         case .glide(let down, let toEnd):
+            try await settle(Safety.enforceExplicit(.allow, step: step, target: nil, app: front.name))
             return try await glide(down, toEnd, front, shot?.window ?? .infinite)
         case .notifications:
             guard let nc = Self.center() else { throw Miss("Notification Center is not running.") }
+            try await settle(Safety.enforceExplicit(.allow, step: step, target: nil, app: "Notification Center"))
             // The clock opens the list, and closes it when it is already open.
             let before = await screen.parts(nc.pid)
             func press() async throws { if await !screen.pressClock() { try Input.key(["fn", "n"]) }; try await sleepMS(700) }
@@ -1737,8 +1817,8 @@ private final class NoBrain: Brain {
             panel = nil
             guard let (url, exact) = apps.find(name) else { throw Miss("I can't find an app called \(name).") }
             let real = url.deletingPathExtension().lastPathComponent
-            try await settle(Safety.checkOpen(app: real, bundle: url.pathExtension == "app" ? Bundle(url: url)?.bundleIdentifier ?? "" : nil,
-                                                  alias: exact ? name : nil, request: ownerSaid))
+            try await settle(Safety.enforceExplicit(Safety.checkOpen(app: real, bundle: url.pathExtension == "app" ? Bundle(url: url)?.bundleIdentifier ?? "" : nil,
+                                                  alias: exact ? name : nil, request: ownerSaid), step: step, target: nil, app: real))
             try Task.checkCancellation()
             mark.acted(since: job.released)
             try await apps.open(url)
@@ -1749,7 +1829,7 @@ private final class NoBrain: Brain {
         case .back(let id):
             guard let old = talk.first(where: { $0.done.id == id }), let home = old.home else { throw Miss("Request #\(id) is not in the recent conversation.") }
             // Same rule as opening it. Its name counts as said, since the owner worked there before.
-            try await settle(Safety.checkOpen(app: home.name, bundle: home.bundle, alias: nil, request: home.name))
+            try await settle(Safety.enforceExplicit(Safety.checkOpen(app: home.name, bundle: home.bundle, alias: nil, request: home.name), step: step, target: nil, app: home.name))
             panel = nil; opened = nil
             mark.acted(since: job.released)
             if NSRunningApplication(processIdentifier: home.pid)?.bundleIdentifier == home.bundle, await screen.exists(home) {
@@ -1771,7 +1851,7 @@ private final class NoBrain: Brain {
             }
             guard let page else { throw Miss("I can't open that site.") }
             // A search that stays inside the app in front needs no app name. Its words must still be the owner's.
-            try await settle(Safety.checkWeb(site, query, request: Sites.own(front.bundle) == site ? words + " " + site : words))
+            try await settle(Safety.enforceExplicit(Safety.checkWeb(site, query, request: Sites.own(front.bundle) == site ? words + " " + site : words), step: step, target: nil, app: site))
             try Task.checkCancellation()
             opened = nil; panel = nil
             mark.acted(since: job.released)
@@ -1856,15 +1936,28 @@ private final class NoBrain: Brain {
             let home = job.home, id = job.id
             talk.append((.now, home, Done(id: id, said: request, app: home?.name ?? "", steps: trail, answer: mark.said ? job.line : nil, end: end)))
             if talk.count > 8 { talk.removeFirst() }
-            if let home { Task { let t = await screen.title(home); if let i = talk.firstIndex(where: { $0.done.id == id }) { talk[i].done.title = t } } }
+            if let home, !Privacy.isSensitiveApp(bundle: home.bundle, name: home.name) {
+                Task {
+                    let t = await screen.title(home)
+                    if !Privacy.isPrivateWindow(title: t), let i = talk.firstIndex(where: { $0.done.id == id }) { talk[i].done.title = t }
+                }
+            }
         }
         trail = []
-        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Dive")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("timings.jsonl")
-        guard var data = try? JSONSerialization.data(withJSONObject: row, options: .sortedKeys) else { return }
-        data.append(10)
-        if let h = try? FileHandle(forWritingTo: file) { _ = try? h.seekToEnd(); try? h.write(contentsOf: data); try? h.close() } else { try? data.write(to: file) }
+        if !Privacy.current {
+            let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Dive")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            let file = folder.appendingPathComponent("timings.jsonl")
+            guard var data = try? JSONSerialization.data(withJSONObject: row, options: .sortedKeys) else { return }
+            data.append(10)
+            if let h = try? FileHandle(forWritingTo: file) {
+                _ = try? h.seekToEnd(); try? h.write(contentsOf: data); try? h.close()
+            } else {
+                try? data.write(to: file)
+            }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
     }
 
     private func show(_ text: String) {

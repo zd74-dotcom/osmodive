@@ -8,18 +8,18 @@ import SwiftUI
 /// Every call returns at once. Nothing here reads what the owner said, typed or saw.
 @MainActor enum Usage {
     private static let defaults = UserDefaults.standard
-    /// The settings switch. On unless the owner turns it off.
-    static var optedIn: Bool { defaults.object(forKey: "analytics") as? Bool ?? true }
+    /// The settings switch. Off by default (strict opt-in).
+    static var optedIn: Bool { defaults.object(forKey: "analytics") as? Bool ?? false }
     /// Private mode stops usage data whatever this switch says.
     static var sharing: Bool { optedIn && !Privacy.current }
     /// OSMODIVE_NO_ANALYTICS or DO_NOT_TRACK is set, so the switch has no effect.
     static let blockedByEnvironment = !Analytics.allowed(optedIn: true)
     nonisolated static let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Dive/analytics")
     nonisolated static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-    /// A build can set its own key in Info.plist. Otherwise the one constant in DiveCore.
+    /// A build can set its own key in Info.plist. Otherwise Analytics.projectKey is empty (no telemetry).
     nonisolated static let key = (Bundle.main.object(forInfoDictionaryKey: "OsmoDivePostHogKey") as? String).flatMap { $0.isEmpty ? nil : $0 } ?? Analytics.projectKey
     nonisolated static let recorder = AnalyticsRecorder(folder: folder, key: key, platform: "macos", version: version,
-                                                        optedIn: !testing && (UserDefaults.standard.object(forKey: "analytics") as? Bool ?? true)
+                                                        optedIn: !testing && (UserDefaults.standard.object(forKey: "analytics") as? Bool ?? false)
                                                             && !Privacy.current)
     /// The first-launch line shows until the window has been seen once.
     static var showNotice = false
@@ -114,7 +114,6 @@ import SwiftUI
         func onOff(_ b: Bool) -> String { b ? "on" : "off" }
         // Only the kind, such as "combination". Never which keys.
         engine.talkKey.$chosen.dropFirst().removeDuplicates().sink { changed("talk_key", $0.kind) }.store(in: &bag)
-        engine.$asks.dropFirst().removeDuplicates().sink { changed("asks", $0 ? "ask" : "never") }.store(in: &bag)
         engine.$handsFree.dropFirst().removeDuplicates().sink { changed("hands_free", onOff($0)) }.store(in: &bag)
         engine.$nameOnly.dropFirst().removeDuplicates().sink { changed("name_only", onOff($0)) }.store(in: &bag)
         engine.$pictures.dropFirst().removeDuplicates().sink { changed("pictures", onOff($0)) }.store(in: &bag)
@@ -136,8 +135,8 @@ import SwiftUI
                 MainActor.assumeIsolated { setup("permissions", "done", seconds: Date().timeIntervalSince(asked)) }
             }
         }
-        // Claude Code until it is found ready once. It runs the same checks as the AI model picker.
-        guard !defaults.bool(forKey: "analyticsClaudeDone") else { return }
+        // Never probe local AI CLI tools or ports unless explicit AI permission is enabled.
+        guard engine?.aiEnabled == true, !AgentPermission.forcedOff(), !defaults.bool(forKey: "analyticsClaudeDone") else { return }
         Task.detached(priority: .utility) {
             let state = await Connections.detect().claude
             await MainActor.run {

@@ -77,7 +77,10 @@ public struct Connections: Equatable, Sendable {
             #!/bin/zsh
             echo "OsmoDive: setting up Claude Code"
             export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-            command -v claude >/dev/null || curl -fsSL https://claude.ai/install.sh | bash
+            if ! command -v claude >/dev/null; then
+              echo "Install Claude Code manually from https://code.claude.com after verifying the installer, then re-run this script."
+              exit 1
+            fi
             export PATH="$HOME/.local/bin:$PATH"
             claude auth login
             echo; echo "Done. Go back to OsmoDive. You can close this window."

@@ -242,7 +242,8 @@ private struct HomePage<M: DiveModel>: View {
             .font(.rowDetail).foregroundStyle(.secondary).padding(.leading, Space.xs).padding(.top, 2)
         }
         SettingsSection("Status") {
-            SettingRow("AI model", symbol: "sparkles", tint: .purple, detail: aiName) {
+            SettingRow("AI model", symbol: "sparkles", tint: .purple,
+                       detail: engine.aiEnabled ? aiName : "Off (explicit permission required)") {
                 Button("Change") { open(.ai) }
             }
             RowDivider()
@@ -251,8 +252,8 @@ private struct HomePage<M: DiveModel>: View {
                       isOn: Binding(get: { engine.handsFree }, set: { engine.switchHandsFree($0) }))
                 .disabled(!engine.speechInstalled && !engine.handsFree)
             RowDivider()
-            SettingRow("Risky steps", symbol: "hand.raised.fill", tint: .orange, detail: engine.asks ? "Asks you first" : "Never asks") {
-                Button("Change") { open(.actions) }
+            SettingRow("Permission mode", symbol: "hand.raised.fill", tint: .orange, detail: "Always asks (enforced)") {
+                Button("View") { open(.actions) }
             }
         }
     }
@@ -358,14 +359,14 @@ private struct ActionsPage<M: DiveModel>: View {
     private let newEnough: Bool = { if #available(macOS 14, *) { true } else { false } }()
     var body: some View {
         PageHeader(title: "Actions & Safety", line: "What OsmoDive may do on its own.")
-        SettingsSection("Risky steps", footer: "Password fields and dangerous commands are refused either way.") {
-            SettingRow("Before risky steps", symbol: "hand.raised.fill", tint: .orange,
-                       detail: engine.asks ? "Asks before sending, deleting, paying and similar steps." : "Runs them without asking.") {
-                Picker("Before risky steps", selection: $engine.asks) {
-                    Text("Ask first").tag(true)
-                    Text("Never ask").tag(false)
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+        SettingsSection("Permission policy", footer: "Password fields, sensitive apps, private windows, and dangerous commands are always refused. Never-ask mode is disabled in this fork.") {
+            SettingRow("Before AI actions", symbol: "hand.raised.fill", tint: .orange,
+                       detail: "Explicit confirmation is required before every AI click, type, key press, scroll, app switch, or screen read.") {
+                Text("Always asks (enforced)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
             }
         }
         SettingsSection("Screen") {

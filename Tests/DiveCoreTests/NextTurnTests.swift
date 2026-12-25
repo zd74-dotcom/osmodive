@@ -71,7 +71,7 @@ private final class FakeScreen {
     t.drop(); t.round()
     #expect(!t.ready && t.used == 1 && t.dropped == 2)
     #expect(!NextTurn(allowed: ModelChoice(.local).earlyTurns).ready)
-    #expect(ModelChoice(.api).earlyTurns == 1 && ModelChoice(.claude).earlyTurns == 2)
+    #expect(ModelChoice(.api).earlyTurns == 0 && ModelChoice(.claude).earlyTurns == 0 && ModelChoice(.claude).earlyPlans == 0)
 }
 
 /// Prints how long a follow-up round waits, before and after. Simulated screens with the reading time measured on a real Mac.

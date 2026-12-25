@@ -26,9 +26,13 @@ def send(**row):
 for seconds in (1, 2, 3, 5):
     hear(np.zeros(seconds * 16000, np.float32))
 send(ready=True)
+MAX_SAMPLES = 45 * 16000
 pipe = sys.stdin.buffer
 while len(head := pipe.read(8)) == 8:
     number, count = struct.unpack("<II", head)
+    if count == 0 or count > MAX_SAMPLES:
+        send(id=number, error=True)
+        break
     data = pipe.read(count * 4)
     if len(data) < count * 4: break
     try: send(id=number, text=hear(np.frombuffer(data, "<f4")))

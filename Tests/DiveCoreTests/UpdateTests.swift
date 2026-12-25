@@ -19,12 +19,18 @@ import Testing
     }
 }
 
+private let validDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 private let sample = """
-{"tag_name": "v0.7.0", "html_url": "https://github.com/shreyvaughn/osmodive/releases/tag/v0.7.0", "assets": [
- {"name": "OsmoDive-win-x64.zip", "size": 1000, "browser_download_url": "https://github.com/shreyvaughn/osmodive/releases/download/v0.7.0/OsmoDive-win-x64.zip", "digest": "sha256:00"},
- {"name": "OsmoDive-win-arm64.zip", "size": 0, "browser_download_url": "https://github.com/shreyvaughn/osmodive/releases/download/v0.7.0/OsmoDive-win-arm64.zip"},
- {"name": "OsmoDive-win-arm64.zip.bak", "size": 5, "browser_download_url": "https://github.com/shreyvaughn/osmodive/releases/download/v0.7.0/OsmoDive-win-arm64.zip.bak"},
- {"name": "OsmoDive-mac.zip", "size": 5, "browser_download_url": "https://evil.example/OsmoDive-mac.zip"}
+{"tag_name": "v0.7.0", "html_url": "https://github.com/zd74-dotcom/osmodive/releases/tag/v0.7.0", "assets": [
+ {"name": "OsmoDive-mac.zip", "size": 1000, "browser_download_url": "https://github.com/zd74-dotcom/osmodive/releases/download/v0.7.0/OsmoDive-mac.zip", "digest": "\(validDigest)"},
+ {"name": "OsmoDive-mac-zero.zip", "size": 0, "browser_download_url": "https://github.com/zd74-dotcom/osmodive/releases/download/v0.7.0/OsmoDive-mac-zero.zip", "digest": "\(validDigest)"},
+ {"name": "OsmoDive-mac-nodigest.zip", "size": 100, "browser_download_url": "https://github.com/zd74-dotcom/osmodive/releases/download/v0.7.0/OsmoDive-mac-nodigest.zip"},
+ {"name": "OsmoDive-mac-short.zip", "size": 100, "browser_download_url": "https://github.com/zd74-dotcom/osmodive/releases/download/v0.7.0/OsmoDive-mac-short.zip", "digest": "sha256:00"},
+ {"name": "OsmoDive-mac-trav.zip", "size": 100, "browser_download_url": "https://github.com/zd74-dotcom/osmodive/releases/download/../../attacker/repo/releases/download/v1/OsmoDive-mac-trav.zip", "digest": "\(validDigest)"},
+ {"name": "OsmoDive-mac-pct.zip", "size": 100, "browser_download_url": "https://github.com/zd74-dotcom/osmodive/releases/download/%2e%2e/OsmoDive-mac-pct.zip", "digest": "\(validDigest)"},
+ {"name": "OsmoDive-mac-query.zip", "size": 100, "browser_download_url": "https://github.com/zd74-dotcom/osmodive/releases/download/v0.7.0/OsmoDive-mac-query.zip?foo=bar", "digest": "\(validDigest)"},
+ {"name": "OsmoDive-mac-evil.zip", "size": 5, "browser_download_url": "https://evil.example/OsmoDive-mac-evil.zip", "digest": "\(validDigest)"}
 ]}
 """
 
@@ -37,16 +43,39 @@ private let sample = """
     #expect(Updates.newer(r, than: "not a version") == nil)
 }
 
-@Test func picksOnlyTheExpectedAsset() throws {
+@Test func picksOnlyTheExpectedAssetAndValidatesURLs() throws {
     let r = try JSONDecoder().decode(Release.self, from: Data(sample.utf8))
-    #expect(Updates.windowsAsset(arch: "X64") == "OsmoDive-win-x64.zip")
-    #expect(Updates.windowsAsset(arch: "Arm64") == "OsmoDive-win-arm64.zip")
-    #expect(Updates.windowsAsset(arch: "x86") == nil)
-    #expect(r.asset(named: "OsmoDive-win-x64.zip")?.size == 1000)
-    #expect(r.asset(named: "OsmoDive-win-x64.zip")?.digest == "sha256:00")
-    // Empty, near-miss names and other hosts are refused.
-    #expect(r.asset(named: "OsmoDive-win-arm64.zip") == nil)
-    #expect(r.asset(named: "OsmoDive-mac.zip") == nil)
+    let ok = try #require(r.asset(named: "OsmoDive-mac.zip"))
+    #expect(ok.size == 1000)
+    #expect(ok.sha256 == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    for rejected in [
+        "OsmoDive-mac-zero.zip",
+        "OsmoDive-mac-nodigest.zip",
+        "OsmoDive-mac-short.zip",
+        "OsmoDive-mac-trav.zip",
+        "OsmoDive-mac-pct.zip",
+        "OsmoDive-mac-query.zip",
+        "OsmoDive-mac-evil.zip",
+    ] {
+        #expect(r.asset(named: rejected) == nil, "\(rejected)")
+    }
+    #expect(Updates.isValidDownloadURL("https://github.com/zd74-dotcom/osmodive/releases/download/v0.8.0/OsmoDive-mac.zip", assetName: "OsmoDive-mac.zip"))
+    #expect(!Updates.isValidDownloadURL("https://github.com/shreyvaughn/osmodive/releases/download/v0.8.0/OsmoDive-mac.zip", assetName: "OsmoDive-mac.zip"))
+    #expect(!Updates.isValidDownloadURL("https://github.com/zd74-dotcom/osmodive/releases/download/../../attacker/repo/releases/download/v1/OsmoDive-mac.zip", assetName: "OsmoDive-mac.zip"))
+    #expect(!Updates.isValidDownloadURL("https://github.com/zd74-dotcom/osmodive/releases/download/v0.8.0/OsmoDive-mac.zip#frag", assetName: "OsmoDive-mac.zip"))
+    #expect(!Updates.isValidDownloadURL("http://github.com/zd74-dotcom/osmodive/releases/download/v0.8.0/OsmoDive-mac.zip", assetName: "OsmoDive-mac.zip"))
+
+    #expect(Updates.isValidReleasePage("https://github.com/zd74-dotcom/osmodive/releases/tag/v0.8.0") != nil)
+    for badPage in [
+        "https://github.com/zd74-dotcom/osmodive/releases/tag/../other",
+        "https://github.com/zd74-dotcom/osmodive/releases/tag/%2e%2e",
+        "https://github.com/shreyvaughn/osmodive/releases/tag/v0.8.0",
+        "https://github.com/zd74-dotcom/osmodive/releases/tag/v0.8.0?x=1",
+        "https://github.com/zd74-dotcom/osmodive/releases/tag/v0.8.0#x",
+        "http://github.com/zd74-dotcom/osmodive/releases/tag/v0.8.0",
+    ] {
+        #expect(Updates.isValidReleasePage(badPage) == nil, "\(badPage)")
+    }
 }
 
 @Test func quotesPathsForTheShell() {
@@ -71,7 +100,7 @@ private let sample = """
 
 @Test func updatesAPlainCloneOnly() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("osmodive-update-\(UUID().uuidString)").path
-    let origin = root + "/origin.git", clone = root + "/my clone", other = root + "/other"
+    let origin = root + "/origin.git", clone = root + "/my clone", other = root + "/other", link = root + "/link"
     defer { try? FileManager.default.removeItem(atPath: root) }
     try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
     #expect(run("/usr/bin/git", ["init", "-q", "--bare", "-b", "main", origin]) != nil)
@@ -85,19 +114,53 @@ private let sample = """
     #expect(run("/usr/bin/git", ["-C", other, "commit", "-q", "-m", "one"]) != nil)
     #expect(run("/usr/bin/git", ["-C", other, "push", "-q", "origin", "main"]) != nil)
     #expect(run("/usr/bin/git", ["clone", "-q", origin, clone]) != nil)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: clone)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: clone + "/Support/install")
 
-    #expect(Updates.readyClone(clone) == clone)
-    #expect(Updates.readyClone(root + "/missing") == nil)
-    #expect(Updates.readyClone("") == nil)
-    // Untracked files are fine; a changed tracked file or another branch is not.
-    try "x".write(toFile: clone + "/notes.txt", atomically: true, encoding: .utf8)
-    #expect(Updates.readyClone(clone) == clone)
-    try "0.5.0\n".write(toFile: clone + "/VERSION", atomically: true, encoding: .utf8)
+    // Default allowed remotes require zd74-dotcom/osmodive, so a local origin is refused.
     #expect(Updates.readyClone(clone) == nil)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == clone)
+    #expect(Updates.readyClone(root + "/missing", allowedRemotes: [origin]) == nil)
+    #expect(Updates.readyClone("", allowedRemotes: [origin]) == nil)
+
+    // Untracked files, changed tracked files, and non-main branches are refused.
+    try "x".write(toFile: clone + "/notes.txt", atomically: true, encoding: .utf8)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
+    try FileManager.default.removeItem(atPath: clone + "/notes.txt")
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == clone)
+
+    try "0.5.0\n".write(toFile: clone + "/VERSION", atomically: true, encoding: .utf8)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
     #expect(run("/usr/bin/git", ["-C", clone, "checkout", "-q", "VERSION"]) != nil)
     #expect(run("/usr/bin/git", ["-C", clone, "checkout", "-q", "-b", "mine"]) != nil)
-    #expect(Updates.readyClone(clone) == nil)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
     #expect(run("/usr/bin/git", ["-C", clone, "checkout", "-q", "main"]) != nil)
+
+    // Custom executable hooks, hooksPath, fsmonitor, world-writable directories, and symlinks are refused.
+    let hook = clone + "/.git/hooks/post-merge"
+    try "#!/bin/sh\nexit 0\n".write(toFile: hook, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
+    try FileManager.default.removeItem(atPath: hook)
+
+    #expect(run("/usr/bin/git", ["-C", clone, "config", "--local", "core.hooksPath", "/tmp"]) != nil)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
+    #expect(run("/usr/bin/git", ["-C", clone, "config", "--local", "--unset", "core.hooksPath"]) != nil)
+
+    #expect(run("/usr/bin/git", ["-C", clone, "config", "--local", "core.fsmonitor", "/bin/true"]) != nil)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
+    #expect(run("/usr/bin/git", ["-C", clone, "config", "--local", "--unset", "core.fsmonitor"]) != nil)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: clone)
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: clone)
+
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: clone)
+    #expect(!Updates.safeOwnership(link))
+    #expect(Updates.readyClone(link, allowedRemotes: [origin]) == nil)
+    try FileManager.default.removeItem(atPath: link)
+
+    #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == clone)
 
     // A new version lands on GitHub; the Terminal script pulls it and runs Support/install.
     try "0.7.0\n".write(toFile: other + "/VERSION", atomically: true, encoding: .utf8)

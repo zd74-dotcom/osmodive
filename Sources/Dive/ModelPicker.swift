@@ -99,7 +99,15 @@ struct ModelPicker<M: DiveModel>: View {
     ]
 
     var body: some View {
+        let lockedOff = AgentPermission.forcedOff()
         VStack(alignment: .leading, spacing: Space.xl) {
+            SettingsSection("Permission", footer: "Nothing AI-driven runs or connects in the background while this is off.") {
+                ToggleRow(title: "Allow AI agent backend", symbol: "checkmark.shield.fill", tint: .orange,
+                          detail: lockedOff ? "Locked off: OSMODIVE_NO_AI is set."
+                                : "Off by default. Explicitly grant permission before OsmoDive may contact any AI model or agent.",
+                          isOn: Binding(get: { engine.aiEnabled }, set: { engine.setAIEnabled($0) }))
+                    .disabled(lockedOff)
+            }
             SettingsSection("Provider") {
                 ForEach(Array(providers.enumerated()), id: \.element.lane) { n, p in
                     if n > 0 { RowDivider() }
@@ -109,7 +117,7 @@ struct ModelPicker<M: DiveModel>: View {
             if let problem = engine.aiProblem, draft == engine.ai {
                 Notice(text: problem)
             }
-            if let note = setupNote {
+            if engine.aiEnabled, !lockedOff, let note = setupNote {
                 Notice(text: note, button: Connections.setupScript(draft.kind) == nil ? nil : "Set Up") {
                     if let script = Connections.setupScript(draft.kind) { setUp(script) }
                 }
@@ -172,7 +180,7 @@ struct ModelPicker<M: DiveModel>: View {
                     field("API key") {
                         SecureField("Anthropic API key", text: $form.key, prompt: Text("Empty keeps the saved key"))
                         Button("Paste") { paste() }.fixedSize().accessibilityHint("Fills the key from the clipboard")
-                        Button("Test") { test() }.fixedSize().disabled(form.checking).accessibilityHint("Checks the key with a free call")
+                        Button("Test") { test() }.fixedSize().disabled(form.checking || !engine.aiEnabled || lockedOff).accessibilityHint("Checks the key with a free call")
                     }
                     keyStatus
                 }
@@ -193,7 +201,7 @@ struct ModelPicker<M: DiveModel>: View {
                         field("API key") {
                             SecureField("API key", text: $form.key, prompt: Text("Empty keeps the saved key"))
                             Button("Paste") { paste() }.fixedSize().accessibilityHint("Fills the key from the clipboard")
-                            Button("Test") { test() }.fixedSize().disabled(form.checking).accessibilityHint("Checks the key with a free call")
+                            Button("Test") { test() }.fixedSize().disabled(form.checking || !engine.aiEnabled || lockedOff).accessibilityHint("Checks the key with a free call")
                         }
                         keyStatus
                     }
@@ -206,8 +214,10 @@ struct ModelPicker<M: DiveModel>: View {
                 Spacer(minLength: 0)
                 if draft != engine.ai || !key.isEmpty {
                     Button("Use This AI") { use() }.buttonStyle(.borderedProminent).tint(.dive).controlSize(.large)
+                        .disabled(!engine.aiEnabled || lockedOff)
                 } else {
-                    Label("In use", systemImage: "checkmark.circle.fill").font(.rowTitle).foregroundStyle(.green)
+                    Label(engine.aiEnabled ? "In use" : "Disabled", systemImage: engine.aiEnabled ? "checkmark.circle.fill" : "hand.raised.slash.fill")
+                        .font(.rowTitle).foregroundStyle(engine.aiEnabled ? .green : .secondary)
                 }
             }
         }
@@ -218,8 +228,8 @@ struct ModelPicker<M: DiveModel>: View {
         .onChange(of: form.key) { _ in form.check = nil }
         // A new provider is chosen through pick(). HomeWindow copies engine.ai into the form when it changes.
         // Checks what is set up on this Mac. While the chosen AI is not ready, it checks again every 3 seconds for up to 10 minutes.
-        .task(id: draft.kind) {
-            guard live else { return }
+        .task(id: "\(draft.kind.rawValue)-\(engine.aiEnabled)") {
+            guard live, engine.aiEnabled else { return }
             var before = conn?.state(draft.kind)
             for _ in 0..<200 {
                 let c = await Connections.detect()
@@ -289,20 +299,23 @@ struct ModelPicker<M: DiveModel>: View {
 
     /// Opens the setup in Terminal, so the owner sees every command and signs in there.
     private func setUp(_ script: String) {
+        guard engine.aiEnabled, !AgentPermission.forcedOff() else {
+            message = "Grant explicit AI permission above first."
+            return
+        }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("OsmoDive setup \(draft.kind.rawValue).command")
         do {
             try script.write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
             NSWorkspace.shared.open(file)
-            message = "Finish the steps in Terminal. OsmoDive switches over when you are signed in."
+            message = "Finish the steps in Terminal, then click Use This AI to enable it."
         } catch { message = "Setup could not start: \(error.localizedDescription)" }
     }
 
-    /// The chosen AI is ready. Fill in what is known, and switch to it when the owner just set it up.
-    private func arrive(_ c: Connections, setUpNow: Bool) {
+    /// The chosen AI is ready. Fill in local defaults only; never auto-switch or call an AI without explicit user action.
+    private func arrive(_ c: Connections, setUpNow _: Bool) {
         if draft.kind == .local, let found = c.local, draft.model.isEmpty { draft.address = found.address; draft.model = found.model }
-        if draft.kind == .chatgpt, found.isEmpty { load() }
-        if setUpNow, draft != engine.ai { use(); if message.isEmpty { message = "Connected. OsmoDive now uses this AI." } }
+        if engine.aiEnabled, draft.kind == .chatgpt, found.isEmpty { load() }
     }
 
     /// The models the chosen plan or server offers. Pick one for normal requests, or set it as the stronger one.
@@ -315,7 +328,7 @@ struct ModelPicker<M: DiveModel>: View {
                 Section("Recommended") { ForEach(found.main, id: \.self) { item($0) } }
                 Section("Other models, may be slower") { ForEach(found.other, id: \.self) { item($0) } }
             }
-        } label: { Text("Models") }.fixedSize().accessibilityLabel("Load or pick a model")
+        } label: { Text("Models") }.fixedSize().disabled(!engine.aiEnabled || AgentPermission.forcedOff()).accessibilityLabel("Load or pick a model")
     }
 
     private func item(_ m: String) -> some View {
@@ -382,6 +395,7 @@ struct ModelPicker<M: DiveModel>: View {
 
     /// Checks the typed key, or the saved one, without spending anything.
     private func test() {
+        guard engine.aiEnabled else { form.check = KeyCheck(ok: false, line: "Grant explicit AI permission above first."); return }
         guard let server = try? draft.server() else { form.check = KeyCheck(ok: false, line: "Fix the address first."); return }
         let k = key.trimmed.isEmpty ? (live ? KeyStore.read(draft.keyName) : nil) : key.trimmed
         form.checking = true; form.check = nil
@@ -407,6 +421,7 @@ struct ModelPicker<M: DiveModel>: View {
     }
 
     private func load() {
+        guard engine.aiEnabled else { message = "Grant explicit AI permission above first."; return }
         if draft.kind == .chatgpt {
             message = "Loading models"
             Task {

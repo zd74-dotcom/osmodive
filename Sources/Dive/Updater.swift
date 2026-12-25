@@ -14,7 +14,7 @@ import SwiftUI
 
     @Published private(set) var available: Release?
     @Published private(set) var working = false
-    @Published var enabled = UserDefaults.standard.object(forKey: "checkUpdates") as? Bool ?? true {
+    @Published var enabled = UserDefaults.standard.object(forKey: "checkUpdates") as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(enabled, forKey: "checkUpdates")
             if enabled { check() } else { available = nil }
@@ -73,7 +73,7 @@ import SwiftUI
     func update() {
         guard !working else { return }
         working = true
-        let page = available.flatMap { $0.page.hasPrefix("https://github.com/\(Updates.repository)/") ? URL(string: $0.page) : nil } ?? Updates.releases
+        let page = available.flatMap { Updates.isValidReleasePage($0.page) } ?? Updates.releases
         Task {
             let clone = await Task.detached { Self.readyClone() }.value
             working = false
@@ -83,7 +83,9 @@ import SwiftUI
     }
 
     nonisolated static func readyClone() -> String? {
-        guard let raw = try? String(contentsOf: sourceFile, encoding: .utf8) else { return nil }
+        guard Updates.safeOwnership(sourceFile.path),
+              let raw = try? String(contentsOf: sourceFile, encoding: .utf8)
+        else { return nil }
         return Updates.readyClone(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

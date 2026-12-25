@@ -4,6 +4,7 @@
 # Without the model, holding the talk shortcut still works with Apple's speech recognition.
 # Usage: setup-speech [v2|v3]. v2 is English only. v3 hears 25 European languages, Czech, German, Polish and Slovak among them.
 set -e
+umask 077
 case "${1:-v2}" in
   v2) model="mlx-community/parakeet-tdt-0.6b-v2"; revision="8ae155301e23d820d82aa60d24817c900e69e487" ;;
   v3) model="mlx-community/parakeet-tdt-0.6b-v3"; revision="ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15" ;;
@@ -16,10 +17,12 @@ support="$HOME/Library/Application Support/Dive"
 folder="$support/speech"
 mkdir -p "$support"
 
-# uv: use the one on this Mac, or fetch a pinned release from astral-sh/uv and check its SHA-256 first.
+# uv: fetch a pinned release from astral-sh/uv and check its SHA-256 first.
+# Set OSMODIVE_USE_SYSTEM_UV=1 to opt in to a uv already on PATH.
 uv_version="0.14.0"
 uv_sha256="9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"   # uv-aarch64-apple-darwin.tar.gz
-uv="$(command -v uv || true)"
+uv=""
+if [ "${OSMODIVE_USE_SYSTEM_UV:-0}" = "1" ]; then uv="$(command -v uv || true)"; fi
 if [ -z "$uv" ]; then
   uv="$support/tools/uv"
   if [ ! -x "$uv" ]; then
@@ -32,7 +35,7 @@ if [ -z "$uv" ]; then
     cp "$work/uv-aarch64-apple-darwin/uv" "$uv"; chmod 755 "$uv"
   fi
 else
-  echo "Step 1 of 3: using uv from this Mac"
+  echo "Step 1 of 3: using uv from this Mac (OSMODIVE_USE_SYSTEM_UV=1)"
 fi
 
 echo "Step 2 of 3: installing Python packages"

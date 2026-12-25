@@ -112,3 +112,12 @@ private func recorder(optedIn: Bool = true, env: [String: String] = [:], ok: Boo
     #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("install-id").path))
     #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("last-active").path))
 }
+
+@Test func analyticsShipsDisabledAndMacOSOnly() {
+    #expect(Analytics.projectKey.isEmpty)
+    #expect(Analytics.privacyLink.absoluteString == "https://github.com/zd74-dotcom/osmodive#privacy-and-analytics")
+    #expect(Analytics.clean("platform", "windows") == nil)
+    #expect(Analytics.clean("os", "windows") == nil)
+    #expect(Analytics.clean("platform", "macos") as? String == "macos")
+    #expect(Analytics.clean("os", "macos") as? String == "macos")
+}
