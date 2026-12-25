@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   OSMODIVE_NO_ANALYTICS: "1"
   OSMODIVE_PRIVATE: "1"

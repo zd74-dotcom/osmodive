@@ -1528,7 +1528,7 @@ private final class NoBrain: Brain {
                 do {
                     guard pictures else { throw Miss("pictures are switched off. The owner can switch on Look at pictures in the OsmoDive window") }
                     guard job.looks < Glimpse.most else { throw Miss("no more pictures for this request") }
-                    try await settle(Safety.enforceExplicit(.allow, step: .see(whole), target: nil, app: shot.app))
+                    try await settle(Safety.enforceExplicit(.allow, step: .see(whole: whole), target: nil, app: shot.app))
                     job.looks += 1; show("Looking at the screen")
                     job.seen = Look.windows()
                     let picture = try await Look.take(shot.pid, shot.window, whole: whole && !testing)

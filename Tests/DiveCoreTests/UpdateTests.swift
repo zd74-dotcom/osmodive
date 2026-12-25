@@ -155,7 +155,7 @@ private let sample = """
     #expect(Updates.readyClone(clone, allowedRemotes: [origin]) == nil)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: clone)
 
-    try FileManager.default.createSymbolicLink(atPath: link, withDestinationURL: URL(fileURLWithPath: clone))
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: clone)
     #expect(!Updates.safeOwnership(link))
     #expect(Updates.readyClone(link, allowedRemotes: [origin]) == nil)
     try FileManager.default.removeItem(atPath: link)
