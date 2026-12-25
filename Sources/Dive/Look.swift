@@ -19,7 +19,8 @@ enum Look {
             guard w[kCGWindowLayer as String] as? Int == 0, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
                   let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
                   let bounds = w[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds), rect.width >= 100, rect.height >= 60,
-                  let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { return nil }
+                  let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular,
+                  !secret(app.bundleIdentifier ?? "", name: app.localizedName ?? "") else { return nil }
             return Place(app: app.localizedName ?? "App", rect: rect, pid: pid, id: w[kCGWindowNumber as String] as? Int ?? 0)
         }.prefix(14))
     }

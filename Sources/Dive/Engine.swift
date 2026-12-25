@@ -713,8 +713,22 @@ private final class NoBrain: Brain {
         return "\(title.contains("Wikipedia") ? title : "(other page)"), \(shot.items.count) controls in \(Int(shot.ms)) ms, complete \(shot.complete)"
     }
 
+    /// True when the toggle/action came from physical hardware input rather than a synthetic CGEvent or background AXPress.
+    private func isHardwareActivation() -> Bool {
+        if let cg = NSApp.currentEvent?.cgEvent {
+            return AgentPermission.isHardwareEvent(sourcePID: cg.getIntegerValueField(.eventSourceUnixProcessID))
+        }
+        let recentMouse = min(
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown),
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
+        )
+        let recentKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+        return min(recentMouse, recentKey) < 1.0
+    }
+
     /// Explicit default-deny opt-in switch for AI agent backends.
     func setAIEnabled(_ on: Bool) {
+        if on, !isHardwareActivation() { return }
         let allowed = AgentPermission.aiAllowed(on)
         UserDefaults.standard.set(allowed, forKey: AgentPermission.aiAllowedKey)
         aiEnabled = allowed
@@ -728,6 +742,7 @@ private final class NoBrain: Brain {
 
     /// Explicit opt-in switch for third-party speech-to-speech voice agents.
     func setVoiceAgentEnabled(_ on: Bool) {
+        if on, !isHardwareActivation() { return }
         let allowed = AgentPermission.voiceAgentAllowed(on, aiAllowed: aiEnabled)
         UserDefaults.standard.set(allowed, forKey: AgentPermission.voiceAgentAllowedKey)
         voiceAgentEnabled = allowed
@@ -822,6 +837,7 @@ private final class NoBrain: Brain {
         }
         do { try await settle(Safety.enforceExplicit(.allow, step: .read, target: nil, app: front.name)) }
         catch { return "The owner did not allow reading \(front.name)." }
+        finish("Read the screen for the voice agent")
         guard let shot = await screen.scan(front) else { return VoiceTools.screen(app: "", targets: [], text: []) }
         return VoiceTools.screen(app: shot.app, targets: shot.targets, text: await screen.words(front))
     }
@@ -854,7 +870,7 @@ private final class NoBrain: Brain {
         if !queued, !voice, closeLive(text) { return }
         let named = OpenTalk.direct(text), text = named ?? text
         if running, OpenTalk.kind(text) == .stop { return halt() }
-        if !aiEnabled, OpenTalk.kind(text) == .request {
+        if !aiEnabled {
             return finish("AI agents are disabled. Grant explicit permission in Settings > AI Model.")
         }
         // People repeat themselves when nothing seems to happen. Doing it twice could send a message twice.
@@ -1920,15 +1936,28 @@ private final class NoBrain: Brain {
             let home = job.home, id = job.id
             talk.append((.now, home, Done(id: id, said: request, app: home?.name ?? "", steps: trail, answer: mark.said ? job.line : nil, end: end)))
             if talk.count > 8 { talk.removeFirst() }
-            if let home { Task { let t = await screen.title(home); if let i = talk.firstIndex(where: { $0.done.id == id }) { talk[i].done.title = t } } }
+            if let home, !Privacy.isSensitiveApp(bundle: home.bundle, name: home.name) {
+                Task {
+                    let t = await screen.title(home)
+                    if !Privacy.isPrivateWindow(title: t), let i = talk.firstIndex(where: { $0.done.id == id }) { talk[i].done.title = t }
+                }
+            }
         }
         trail = []
-        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Dive")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("timings.jsonl")
-        guard var data = try? JSONSerialization.data(withJSONObject: row, options: .sortedKeys) else { return }
-        data.append(10)
-        if let h = try? FileHandle(forWritingTo: file) { _ = try? h.seekToEnd(); try? h.write(contentsOf: data); try? h.close() } else { try? data.write(to: file) }
+        if !Privacy.current {
+            let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Dive")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            let file = folder.appendingPathComponent("timings.jsonl")
+            guard var data = try? JSONSerialization.data(withJSONObject: row, options: .sortedKeys) else { return }
+            data.append(10)
+            if let h = try? FileHandle(forWritingTo: file) {
+                _ = try? h.seekToEnd(); try? h.write(contentsOf: data); try? h.close()
+            } else {
+                try? data.write(to: file)
+            }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
     }
 
     private func show(_ text: String) {

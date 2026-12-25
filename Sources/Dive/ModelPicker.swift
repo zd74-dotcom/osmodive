@@ -117,7 +117,7 @@ struct ModelPicker<M: DiveModel>: View {
             if let problem = engine.aiProblem, draft == engine.ai {
                 Notice(text: problem)
             }
-            if let note = setupNote {
+            if engine.aiEnabled, !lockedOff, let note = setupNote {
                 Notice(text: note, button: Connections.setupScript(draft.kind) == nil ? nil : "Set Up") {
                     if let script = Connections.setupScript(draft.kind) { setUp(script) }
                 }
@@ -299,12 +299,16 @@ struct ModelPicker<M: DiveModel>: View {
 
     /// Opens the setup in Terminal, so the owner sees every command and signs in there.
     private func setUp(_ script: String) {
+        guard engine.aiEnabled, !AgentPermission.forcedOff() else {
+            message = "Grant explicit AI permission above first."
+            return
+        }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("OsmoDive setup \(draft.kind.rawValue).command")
         do {
             try script.write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
             NSWorkspace.shared.open(file)
-            message = "Finish the steps in Terminal. OsmoDive switches over when you are signed in."
+            message = "Finish the steps in Terminal, then click Use This AI to enable it."
         } catch { message = "Setup could not start: \(error.localizedDescription)" }
     }
 
@@ -324,7 +328,7 @@ struct ModelPicker<M: DiveModel>: View {
                 Section("Recommended") { ForEach(found.main, id: \.self) { item($0) } }
                 Section("Other models, may be slower") { ForEach(found.other, id: \.self) { item($0) } }
             }
-        } label: { Text("Models") }.fixedSize().accessibilityLabel("Load or pick a model")
+        } label: { Text("Models") }.fixedSize().disabled(!engine.aiEnabled || AgentPermission.forcedOff()).accessibilityLabel("Load or pick a model")
     }
 
     private func item(_ m: String) -> some View {

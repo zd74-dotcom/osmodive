@@ -1,3 +1,4 @@
+import AppKit
 import DiveCore
 import SwiftUI
 
@@ -8,6 +9,18 @@ import SwiftUI
     @Published private(set) var isOn = Privacy.current
 
     func set(_ on: Bool) {
+        if !on {
+            if let cg = NSApp.currentEvent?.cgEvent {
+                guard AgentPermission.isHardwareEvent(sourcePID: cg.getIntegerValueField(.eventSourceUnixProcessID)) else { return }
+            } else {
+                let recentMouse = min(
+                    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown),
+                    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
+                )
+                let recentKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+                guard min(recentMouse, recentKey) < 1.0 else { return }
+            }
+        }
         let was = isOn
         UserDefaults.standard.set(on, forKey: Privacy.key)
         isOn = Privacy.current

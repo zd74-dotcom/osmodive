@@ -135,8 +135,8 @@ import SwiftUI
                 MainActor.assumeIsolated { setup("permissions", "done", seconds: Date().timeIntervalSince(asked)) }
             }
         }
-        // Claude Code until it is found ready once. It runs the same checks as the AI model picker.
-        guard !defaults.bool(forKey: "analyticsClaudeDone") else { return }
+        // Never probe local AI CLI tools or ports unless explicit AI permission is enabled.
+        guard engine?.aiEnabled == true, !AgentPermission.forcedOff(), !defaults.bool(forKey: "analyticsClaudeDone") else { return }
         Task.detached(priority: .utility) {
             let state = await Connections.detect().claude
             await MainActor.run {

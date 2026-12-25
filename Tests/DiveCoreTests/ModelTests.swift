@@ -430,7 +430,7 @@ private func fakeConfig(_ host: String, _ status: Int, _ body: String) -> URLSes
 
 @Test func setupPromptNamesTheRealFieldsAndKeepsTheKeyOutOfChat() {
     let t = SetupPrompt.text
-    for name in ["\"AI Model\"", "\"Provider\"", "\"API key\"", "\"Local model\"", "\"Address\"", "\"Model\"", "\"Hard requests\"",
+    for name in ["\"AI Model\"", "\"Allow AI agent backend\"", "\"Provider\"", "\"API key\"", "\"Local model\"", "\"Address\"", "\"Model\"", "\"Hard requests\"",
                  "\"Presets\"", "\"Models\"", "\"Use This AI\"", "\"Show OsmoDive\"", "\"Get a Key\"", "\"Paste\"", "\"Test\""] {
         #expect(t.contains(name), "\(name)")
     }

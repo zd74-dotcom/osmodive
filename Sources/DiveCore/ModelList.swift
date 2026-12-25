@@ -45,13 +45,14 @@ public enum SetupPrompt {
     Where it goes in OsmoDive:
     1. Click the OsmoDive icon in the menu bar and choose "Show OsmoDive".
     2. Open the "AI Model" page.
-    3. Under "Provider", choose "API key" for a server on the internet, or "Local model" for Ollama or LM Studio on this Mac.
-    4. Fill in the fields:
+    3. Under "Permission", turn on "Allow AI agent backend".
+    4. Under "Provider", choose "API key" for a server on the internet, or "Local model" for Ollama or LM Studio on this Mac.
+    5. Fill in the fields:
        - "Address": the base URL. The "Presets" button fills in OpenAI, OpenRouter, Gemini, Ollama or LM Studio. It must start with https, except localhost.
        - "Model": the exact model name the server uses. The "Models" button loads the list.
        - "Hard requests": optional, a stronger model for hard requests. Empty means the same model.
        - "API key": only for "API key". "Get a Key" opens the provider's key page. "Paste" fills it from my clipboard. "Test" checks the key for free.
-    5. Click "Use This AI".
+    6. Click "Use This AI".
 
     Please help me:
     - Pick a provider and a model for my needs and budget.

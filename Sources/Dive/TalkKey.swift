@@ -42,7 +42,7 @@ import DiveCore
             if down {
                 let lastKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
                 let lastMod = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged)
-                guard min(lastKey, lastMod) < 1.0 else { return }
+                guard min(lastKey, lastMod) < 0.25 else { return }
             }
             self.act(down ? self.press.down(at: at) : self.press.up(at: at))
         }
@@ -172,6 +172,7 @@ import DiveCore
 
     private func recorded(_ e: NSEvent) {
         guard recording else { return }
+        guard let cg = e.cgEvent, AgentPermission.isHardwareEvent(sourcePID: cg.getIntegerValueField(.eventSourceUnixProcessID)) else { return }
         if e.type == .keyDown, e.isARepeat { return }
         let flags = e.modifierFlags.rawValue
         let result = e.type == .keyDown ? recorder.key(e.keyCode, flags: flags, typed: e.characters(byApplyingModifiers: [])) : recorder.modifier(e.keyCode, flags: flags)
