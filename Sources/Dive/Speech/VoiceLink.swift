@@ -78,6 +78,10 @@ final class MonoAt {
     func toggle(_ engine: Engine) { live ? stop("Voice conversation ended") : start(engine) }
 
     func start(_ engine: Engine) {
+        guard engine.voiceAgentEnabled, engine.aiEnabled else {
+            state = "Third-party voice agents are disabled. Grant explicit permission in Settings."
+            return
+        }
         let choice = VoiceChoice.saved
         guard choice.provider != .local else { return }
         stop(nil)

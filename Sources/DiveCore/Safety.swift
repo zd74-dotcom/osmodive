@@ -2,21 +2,18 @@ import Foundation
 
 public enum Verdict: Equatable, Sendable {
     case allow, confirm(String), deny(String)
-    /// The "Never ask" mode runs what would have been asked. It never unlocks a refusal.
-    public func inMode(asks: Bool) -> Verdict {
-        if !asks, case .confirm = self { return .allow }
-        return self
-    }
+    /// Explicit permission mode: never downgrades a confirmation or refusal to allow.
+    public func inMode(asks _: Bool) -> Verdict { self }
 }
 
 /// Every step from every lane passes here right before it runs.
-/// Rules follow Freefall's gate.py (MIT), with label checks added.
+/// Rules follow Freefall's gate.py (MIT), with label checks, Unicode normalization, and explicit-permission enforcement added.
 public enum Safety {
     private static let risky = #"(?i)\b(send|reply all|forward|delete|remove|erase|trash|discard|don['’]?t save|pay|buy|purchase|order|checkout|check out|subscribe|unsubscribe|transfer|withdraw|donate|submit|post|publish|tweet|share|invite|confirm|approve|accept|agree|authorize|allow|grant|install|uninstall|reset|format|sign out|log out|shut down|restart|deploy|merge|overwrite|replace|clear all)\b"#
-    private static let shell = #"(?i)(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)"#
+    private static let shell = #"(?i)(\brm\b[^\n]*(\s-[a-z]*r[a-z]*f|\s-[a-z]*f[a-z]*r|\s-[a-z]*r[a-z]*\s+-[a-z]*f|\s-[a-z]*f[a-z]*\s+-[a-z]*r|--recursive)|\bsudo\b|\bdoas\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|(curl|wget|pbpaste)[^|]*\|\s*(ba|z|da|k)?sh\b|\b(ba|z|da|k)?sh\s+-[a-z]*c\b|\bosascript\b|\b(python3?|perl|ruby|node|php)\s+-[a-z]*[ce]\b|shutil\.rmtree|\bgit\s+clean\b[^\n]*-[a-z]*f|\bdiskutil\s+(erase|zeroDisk|secureErase|apfs\s+delete)|\bcsrutil\b|\btccutil\b|\bspctl\b|\blaunchctl\b|\bsecurity\s+(add-trusted-cert|delete-keychain|dump-keychain|find-generic-password|find-internet-password|export)\b|\bchmod\s+(-[a-zA-Z]+\s+)*(777|a\+rwx|\+s)\b|\bchown\s+-[a-zA-Z]*R|\bnc\b[^\n]*\s-[a-z]*e\b|/dev/tcp/)"#
     private static let runs = #"(?i)\b(run|execute|debug|paste|play|start|launch|continue)\b"#
-    /// Apps where typed or pasted text can run as code. Matched broadly: a wrong match only costs a question.
-    private static let codeApps = #"(?i)(term|shell|console|iterm|warp|kitty|ghostty|alacritty|wezterm|hyper|tabby|script|automator|vscode|vscodium|todesktop|cursor|windsurf|exafunction|jetbrains|com\.apple\.dt\.|xcode|zed|sublime|nova|textmate|bbedit|emacs|vim|android\.studio|anthropic|openai|raycast|alfred|shortcuts|workflow|keyboardmaestro|hammerspoon|bettertouchtool|jupyter|rstudio|docker)"#
+    /// Apps where typed or pasted text can run as code or drive AI agents. Matched broadly: a wrong match only costs a question.
+    private static let codeApps = #"(?i)(term|shell|console|iterm|warp|kitty|ghostty|alacritty|wezterm|hyper|tabby|script|automator|vscode|vscodium|todesktop|cursor|windsurf|exafunction|jetbrains|com\.apple\.dt\.|xcode|zed|sublime|nova|textmate|bbedit|emacs|vim|android\.studio|anthropic|openai|claude|chatgpt|codex|opencode|antigravity|copilot|aider|cline|raycast|alfred|shortcuts|workflow|keyboardmaestro|hammerspoon|bettertouchtool|jupyter|rstudio|docker)"#
     /// The same in the other languages, matched on folded text (Words.fold).
     private static let riskyAbroad = Words.pattern(Words.risky)
     private static let runsAbroad = Words.pattern(Words.runs)
@@ -24,10 +21,12 @@ public enum Safety {
     private static let sendVerbs = Set(Words.sendVerbs.map(Words.fold)), sendNo = Set(Words.sendNo.map(Words.fold))
     private static let sendLater = Set(Words.sendLater.map(Words.fold)), sendToMe = Set(Words.sendToMe.map(Words.fold))
     private static let sendNoAfter = Set(Words.sendNoAfter.map(Words.fold))
-    private static let guardedApps = #"(?i)\b(terminal|iterm|warp|kitty|ghostty|alacritty|wezterm|hyper|console|script editor|automator|shortcuts|system settings|keychain access|passwords|disk utility|migration assistant)"#
+    private static let guardedApps = #"(?i)\b(terminal|iterm|warp|kitty|ghostty|alacritty|wezterm|hyper|console|script editor|automator|shortcuts|system settings|keychain access|passwords|disk utility|migration assistant|activity monitor|1password|bitwarden|keepass|authy|authenticator|claude|chatgpt|codex|opencode|antigravity|copilot|aider|cline)\b"#
 
-    /// Typed text reaches a shell in these apps, so every entry is shown and asked.
-    public static func runsCode(_ bundle: String) -> Bool { bundle.isEmpty || hit(codeApps, bundle) }
+    /// Typed text reaches a shell or agent in these apps, so every entry is shown and asked.
+    public static func runsCode(_ bundle: String) -> Bool {
+        bundle.isEmpty || hit(codeApps, bundle) || AgentPermission.isAgentOrAutomationApp(bundle: bundle)
+    }
 
     /// Characters that a question cannot show truthfully: line breaks, controls, invisible and text-direction marks.
     private static func hidden(_ c: Unicode.Scalar) -> Bool {
@@ -36,15 +35,30 @@ public enum Safety {
         default: false
         }
     }
+    /// Hidden scalars allowed in multi-line non-code text fields.
+    private static func hiddenExceptWhitespace(_ c: Unicode.Scalar) -> Bool {
+        if c == "\n" || c == "\r" || c == "\t" { return false }
+        return hidden(c)
+    }
     private static func shown(_ text: String) -> String {
         String(String.UnicodeScalarView(text.unicodeScalars.map { hidden($0) ? "·" : $0 }))
+    }
+    /// NFKC-normalizes lookalikes (e.g., fullwidth ASCII), strips hidden/format chars, collapses IFS, and removes quote/escape obfuscation.
+    private static func normalizedForShell(_ text: String) -> String {
+        let folded = text.precomposedStringWithCompatibilityMapping
+        let visible = String(String.UnicodeScalarView(folded.unicodeScalars.filter { !hiddenExceptWhitespace($0) }))
+        return visible
+            .replacingOccurrences(of: #"\$\{?IFS\}?"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[\\'"`]"#, with: "", options: .regularExpression)
     }
 
     /// `app` and `bundle` describe what was found on disk; `bundle` is nil for a folder.
     /// `alias` is set only for an exact match in the fixed name table, never for a guess from part of a name.
     public static func checkOpen(app: String, bundle: String?, alias: String?, request: String) -> Verdict {
         let label = shown(app)
-        if hit(guardedApps, app) || bundle.map(runsCode) == true { return .confirm("Open \(label)?") }
+        if hit(guardedApps, app) || bundle.map(runsCode) == true || AgentPermission.isAgentOrAutomationApp(bundle: bundle ?? "", name: app) {
+            return .confirm("Open \(label)?")
+        }
         let said = " " + Router.key(request) + " "
         let named = [app, alias ?? ""].map(Router.key).contains { !$0.isEmpty && said.contains(" " + $0 + " ") }
         return named ? .allow : .confirm("Open \(label)? You did not name it.")
@@ -79,9 +93,20 @@ public enum Safety {
         return !said.isDisjoint(with: ["terminal", "shell", "command", "code", "script"]) || Router.key(app).split(separator: " ").contains { $0.count > 2 && said.contains($0) }
     }
 
-    /// A web address can carry text off this Mac, so words the owner did not say are shown first.
+    /// True when `queryWords` appear in order inside `saidWords` (prevents unordered bag-of-words recombination).
+    private static func inOrder(_ queryWords: [Substring], in saidWords: [Substring]) -> Bool {
+        var idx = 0
+        for q in queryWords {
+            guard let found = saidWords[idx...].firstIndex(of: q) else { return false }
+            idx = found + 1
+        }
+        return true
+    }
+
+    /// A web address can carry text off this Mac, so words the owner did not say (or reordered) are shown first.
     public static func checkWeb(_ site: String, _ query: String, request: String) -> Verdict {
-        let said = Set(Router.key(request.lowercased().replacingOccurrences(of: " dot ", with: ".")).split(separator: " "))
+        let saidWords = Router.key(request.lowercased().replacingOccurrences(of: " dot ", with: ".")).split(separator: " ")
+        let said = Set(saidWords)
         let named: Bool
         if site.contains(".") {
             guard let exact = saidAddress(site, request) else { return .deny("I only open addresses you say.") }
@@ -89,7 +114,8 @@ public enum Safety {
         } else {
             named = said.contains(Substring(site)) || (site == "google" && !query.isEmpty) || (site == "x" && said.contains("twitter"))
         }
-        let spoken = Router.key(query).split(separator: " ").allSatisfy(said.contains)
+        let queryWords = Router.key(query).split(separator: " ")
+        let spoken = inOrder(queryWords, in: saidWords)
         if named, spoken { return .allow }
         return .confirm(query.isEmpty ? "Open \(site)?" : "Search \(site) for “\(shown(query))”?")
     }
@@ -189,14 +215,13 @@ public enum Safety {
             return .allow
         case .type(_, let text):
             if (target ?? focus)?.role == "password" { return .deny("I never type into password fields.") }
-            let plain = text.replacingOccurrences(of: #"\$\{?IFS\}?"#, with: " ", options: .regularExpression)
-                .replacingOccurrences(of: #"[\\'"`]"#, with: "", options: .regularExpression)
-            if hit(shell, plain) { return .deny("That text is a dangerous shell command.") }
+            if hit(shell, normalizedForShell(text)) { return .deny("That text is a dangerous shell command.") }
             if runsCode(bundle) {
                 if text.count > 300 { return .deny("That is too much text to check for this app.") }
                 if text.unicodeScalars.contains(where: hidden) { return .deny("I only type one plain line at a time in this app.") }
                 return .confirm("Type this here? \(text)")
             }
+            if text.unicodeScalars.contains(where: hiddenExceptWhitespace) { return .deny("I never type hidden or control characters.") }
             if text.contains(where: \.isNewline) { return .confirm("Type several lines? Line breaks can send a message.") }
             return .allow
         case .key(let keys):
@@ -217,6 +242,43 @@ public enum Safety {
         case .open(let name): return checkOpen(app: name, bundle: "", alias: nil, request: "")
         case .web(let site, let query): return checkWeb(site, query, request: "")
         case .scroll, .glide, .notifications, .back, .take, .look, .read, .see, .windows, .window, .note, .hard, .say, .done: return .allow
+        }
+    }
+
+    /// Requires explicit user confirmation for every interactive or screen-reading step initiated by an AI agent.
+    /// Existing `.deny` and detailed `.confirm` verdicts are always preserved unchanged.
+    public static func enforceExplicit(_ verdict: Verdict, step: Step, target: Target?, app: String) -> Verdict {
+        guard case .allow = verdict else { return verdict }
+        let place = shown(app.isEmpty ? "this app" : app)
+        switch step {
+        case .click:
+            let label = shown(String((target?.label ?? "control").prefix(60)))
+            return .confirm("Allow AI to click “\(label)” in \(place)?")
+        case .point(_, _, let name):
+            return .confirm("Allow AI to click “\(shown(String(name.prefix(60))))” in \(place)?")
+        case .type(_, let text):
+            return .confirm("Allow AI to type “\(shown(String(text.prefix(80))))” in \(place)?")
+        case .key(let keys):
+            let combo = (Keys.modifiers.filter(keys.contains) + keys.filter { !Keys.modifiers.contains($0) }).joined(separator: "+")
+            return .confirm("Allow AI to press \(shown(combo)) in \(place)?")
+        case .open(let name):
+            return .confirm("Allow AI to open \(shown(name))?")
+        case .web(let site, let query):
+            return .confirm(query.isEmpty ? "Allow AI to open \(shown(site))?" : "Allow AI to search \(shown(site)) for “\(shown(String(query.prefix(80))))”?")
+        case .window(let n):
+            return .confirm("Allow AI to switch to window \(n) (\(place))?")
+        case .back:
+            return .confirm("Allow AI to switch back to \(place)?")
+        case .scroll, .glide:
+            return .confirm("Allow AI to scroll in \(place)?")
+        case .notifications:
+            return .confirm("Allow AI to open Notification Center?")
+        case .read:
+            return .confirm("Allow AI to read visible text in \(place)?")
+        case .see(let whole):
+            return .confirm("Allow AI to take a screenshot of \(whole ? "the whole screen" : place)?")
+        case .done, .say, .note, .hard, .look, .windows, .take:
+            return .allow
         }
     }
 }

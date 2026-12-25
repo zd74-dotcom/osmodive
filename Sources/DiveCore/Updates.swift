@@ -51,10 +51,20 @@ public struct Release: Decodable, Sendable {
         public let name: String
         public let size: Int
         public let url: String
-        /// "sha256:..." when GitHub has it.
+        /// "sha256:..." when GitHub reports a valid digest.
         public let digest: String?
         enum CodingKeys: String, CodingKey { case name, size, digest, url = "browser_download_url" }
         public init(name: String, size: Int, url: String, digest: String? = nil) { (self.name, self.size, self.url, self.digest) = (name, size, url, digest) }
+
+        /// Lower-case 64-hex SHA-256 digest when valid, else nil.
+        public var sha256: String? {
+            guard let d = digest, d.lowercased().hasPrefix("sha256:"), d.count == 71 else { return nil }
+            let hex = String(d.dropFirst(7)).lowercased()
+            let validHex = hex.unicodeScalars.allSatisfy {
+                (0x30...0x39).contains($0.value) || (0x61...0x66).contains($0.value)
+            }
+            return validHex ? hex : nil
+        }
     }
     public let tag: String
     public let page: String
@@ -63,26 +73,68 @@ public struct Release: Decodable, Sendable {
 
     public var version: SemVer? { SemVer(tag) }
 
-    /// The asset with this exact name, downloaded from this repository's releases.
+    /// The asset with this exact name, valid non-traversal download URL on this repository, and valid SHA-256 digest.
     public func asset(named name: String) -> Asset? {
-        assets.first { $0.name == name && $0.size > 0 && $0.url.hasPrefix(Updates.downloads) }
+        assets.first { $0.name == name && $0.size > 0 && $0.sha256 != nil && Updates.isValidDownloadURL($0.url, assetName: name) }
     }
 }
 
 public enum Updates {
-    public static let repository = "shreyvaughn/osmodive"
+    public static let repository = "zd74-dotcom/osmodive"
     public static let latest = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     public static let releases = URL(string: "https://github.com/\(repository)/releases")!
     public static let downloads = "https://github.com/\(repository)/releases/download/"
     public static let interval: TimeInterval = 24 * 60 * 60
 
-    /// The Windows zip for one processor: "x64" or "arm64". The Mac builds from its clone and needs no asset.
-    public static func windowsAsset(arch: String) -> String? {
-        switch arch.lowercased() {
-        case "x64", "amd64", "x86_64": "OsmoDive-win-x64.zip"
-        case "arm64", "aarch64": "OsmoDive-win-arm64.zip"
-        default: nil
+    public static let defaultAllowedRemotes: Set<String> = [
+        "https://github.com/\(repository)",
+        "https://github.com/\(repository).git",
+        "git@github.com:\(repository).git",
+        "git@github.com:\(repository)",
+    ]
+
+    /// Strict validation preventing dot-segment traversal (`..`), percent-encoded slashes/dots, queries, fragments, or foreign hosts/repos.
+    public static func isValidDownloadURL(_ raw: String, assetName: String) -> Bool {
+        let lower = raw.lowercased()
+        if raw.contains("..") || raw.contains("/./") || raw.contains("\\")
+            || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+            return false
         }
+        guard let c = URLComponents(string: raw),
+              c.scheme?.lowercased() == "https",
+              c.host?.lowercased() == "github.com",
+              c.user == nil, c.password == nil, c.port == nil,
+              c.query == nil, c.fragment == nil,
+              !assetName.isEmpty, !assetName.contains("/"), !assetName.contains("\\"), assetName != ".", assetName != ".."
+        else { return false }
+        let parts = c.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let repoParts = repository.split(separator: "/").map(String.init)
+        guard repoParts.count == 2, parts.count == 7 else { return false }
+        return parts[0].isEmpty
+            && parts[1] == repoParts[0]
+            && parts[2] == repoParts[1]
+            && parts[3] == "releases"
+            && parts[4] == "download"
+            && !parts[5].isEmpty && parts[5] != "." && parts[5] != ".."
+            && parts[6] == assetName
+    }
+
+    /// Strict validation for GitHub release page URLs belonging to this repository.
+    public static func isValidReleasePage(_ raw: String) -> URL? {
+        let lower = raw.lowercased()
+        if raw.contains("..") || raw.contains("/./") || raw.contains("\\")
+            || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+            return nil
+        }
+        guard let c = URLComponents(string: raw),
+              c.scheme?.lowercased() == "https",
+              c.host?.lowercased() == "github.com",
+              c.user == nil, c.password == nil, c.port == nil,
+              c.query == nil, c.fragment == nil,
+              c.path.hasPrefix("/\(repository)/releases"),
+              let url = c.url
+        else { return nil }
+        return url
     }
 
     /// The release when it is newer than this copy. Nil when it is not, or when either version cannot be read.
@@ -104,13 +156,41 @@ public enum Updates {
         return try? JSONDecoder().decode(Release.self, from: data)
     }
 
-    /// The clone's folder when a plain `git pull --ff-only` can update it: a git clone on main with Support/install
-    /// and no changes to tracked files. Nil otherwise, and the releases page opens instead.
-    public static func readyClone(_ clone: String) -> String? {
+    /// True when `path` is not a symlink, is owned by the current user, and is not group- or world-writable.
+    public static func safeOwnership(_ path: String) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let type = attrs[.type] as? FileAttributeType,
+              type != .typeSymbolicLink,
+              let owner = attrs[.ownerAccountID] as? NSNumber,
+              let perms = attrs[.posixPermissions] as? NSNumber
+        else { return false }
+        return owner.uint32Value == getuid() && (perms.uint16Value & 0o022) == 0
+    }
+
+    /// The clone's folder when a plain `git pull --ff-only` can safely update it:
+    /// owned by current user, not group/world-writable, clean working tree (including untracked files),
+    /// on `main`, `origin` matches allowed remotes, and no custom git hooks or fsmonitor configured.
+    public static func readyClone(_ clone: String, allowedRemotes: Set<String>? = nil) -> String? {
         let fm = FileManager.default
-        guard !clone.isEmpty, fm.fileExists(atPath: clone + "/.git"), fm.isExecutableFile(atPath: clone + "/Support/install") else { return nil }
+        let install = clone + "/Support/install"
+        guard !clone.isEmpty,
+              fm.fileExists(atPath: clone + "/.git"),
+              fm.isExecutableFile(atPath: install),
+              safeOwnership(clone),
+              safeOwnership(install)
+        else { return nil }
         guard git(clone, ["rev-parse", "--abbrev-ref", "HEAD"]) == "main" else { return nil }
-        guard let changes = git(clone, ["status", "--porcelain", "--untracked-files=no"]), changes.isEmpty else { return nil }
+        guard let changes = git(clone, ["status", "--porcelain", "--untracked-files=normal"]), changes.isEmpty else { return nil }
+        let allowed = Set((allowedRemotes ?? defaultAllowedRemotes).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        guard let origin = git(clone, ["remote", "get-url", "origin"])?.lowercased(), allowed.contains(origin) else { return nil }
+        if let hooksPath = git(clone, ["config", "--local", "--get", "core.hooksPath"]), !hooksPath.isEmpty { return nil }
+        if let fsmonitor = git(clone, ["config", "--local", "--get", "core.fsmonitor"]), !fsmonitor.isEmpty { return nil }
+        let hooksDir = clone + "/.git/hooks"
+        if let entries = try? fm.contentsOfDirectory(atPath: hooksDir) {
+            for entry in entries where !entry.hasSuffix(".sample") {
+                if fm.isExecutableFile(atPath: hooksDir + "/" + entry) { return nil }
+            }
+        }
         return clone
     }
 

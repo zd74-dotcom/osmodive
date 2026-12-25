@@ -39,6 +39,11 @@ import DiveCore
         live = true; onAction = action
         hot.onPress = { [weak self] down, at in
             guard let self, !self.recording else { return }
+            if down {
+                let lastKey = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+                let lastMod = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .flagsChanged)
+                guard min(lastKey, lastMod) < 1.0 else { return }
+            }
             self.act(down ? self.press.down(at: at) : self.press.up(at: at))
         }
         Input.willPress = { [weak self] code, flags in self?.makeWay(code, flags) }

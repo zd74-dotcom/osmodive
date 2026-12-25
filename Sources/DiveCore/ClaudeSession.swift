@@ -72,8 +72,10 @@ public final class ClaudeSession: Brain, @unchecked Sendable {
     /// The owner's own opt-out of Claude Code's non-essential traffic is kept, and private mode turns it on.
     static func environment(_ path: String, privateMode: Bool = Privacy.current,
                             from base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        let keep: Set<String> = ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]
-        var env = base.filter { keep.contains($0.key) || (!$0.key.hasPrefix("CLAUDE") && !$0.key.hasPrefix("ANTHROPIC")) }
+        let keep: Set<String> = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+                                 "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                                 "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+        var env = base.filter { keep.contains($0.key) }
         if privateMode { env.merge(Privacy.quietClaude) { _, quiet in quiet } }
         let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().deletingLastPathComponent().path
         env["PATH"] = "\((path as NSString).deletingLastPathComponent):\(real):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"

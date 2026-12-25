@@ -180,8 +180,12 @@ private func ndjson(_ rows: [[String: Any]]) -> String {
 @Test func serverAddressesAreChecked() throws {
     #expect(try ModelChoice(.local, address: "http://localhost:11434/v1").server().port == 11434)
     #expect(try ModelChoice(.api, address: "https://api.openai.com/v1").server().host == "api.openai.com")
-    for bad in ["http://api.example.com/v1", "ftp://x.com", "https://me:pw@x.com/v1", "https://x.com/v1?key=1", "", "x.com"] {
-        #expect(throws: BrainError.self) { try ModelChoice(.api, address: bad).server() }
+    for bad in [
+        "http://api.example.com/v1", "ftp://x.com", "https://me:pw@x.com/v1", "https://x.com/v1?key=1", "", "x.com",
+        "https://169.254.169.254/latest/meta-data", "https://10.0.0.1/v1", "https://192.168.1.1/v1",
+        "https://172.16.0.1/v1", "https://0.0.0.0/v1", "https://[fe80::1]/v1",
+    ] {
+        #expect(throws: BrainError.self, "\(bad)") { try ModelChoice(.api, address: bad).server() }
     }
     #expect(throws: BrainError.self) { try ModelChoice(.local, address: "https://example.com/v1").server() }
     #expect(ModelChoice(.api, address: "https://a.com/v1").keyName != ModelChoice(.api, address: "https://b.com/v1").keyName)

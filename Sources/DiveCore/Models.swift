@@ -13,10 +13,10 @@ public struct ModelChoice: Codable, Equatable, Sendable {
         self.kind = kind; self.address = address; self.model = model; self.strong = strong
     }
 
-    /// Next turns a request may start early and throw away. A local model answers one at a time, so there it would only be in the way.
-    public var earlyTurns: Int { switch kind { case .claude, .chatgpt: 2; case .api: 1; case .local: 0 } }
-    /// Plans started while the owner is still talking. Each one costs usage, or slows a local model down.
-    public var earlyPlans: Int { switch kind { case .claude, .chatgpt: 3; case .api: 1; case .local: 0 } }
+    /// Disabled in this privacy-first fork: no speculative AI requests leave the Mac before explicit user action.
+    public var earlyTurns: Int { 0 }
+    /// Disabled in this privacy-first fork: never call an AI while the owner is still talking.
+    public var earlyPlans: Int { 0 }
 
     public static let presets: [(name: String, kind: Kind, address: String)] = [
         ("Ollama", .local, "http://localhost:11434/v1"), ("LM Studio", .local, "http://localhost:1234/v1"),
@@ -24,7 +24,21 @@ public struct ModelChoice: Codable, Equatable, Sendable {
         ("Gemini", .api, "https://generativelanguage.googleapis.com/v1beta/openai"),
     ]
 
-    /// The server to call. "Local" must be this Mac, and any other server must be encrypted,
+    private static func isBlockedRemoteHost(_ host: String) -> Bool {
+        let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        if bare == "0.0.0.0" || bare == "::" { return true }
+        if bare.hasPrefix("169.254.") || bare.hasPrefix("10.") || bare.hasPrefix("192.168.") { return true }
+        if bare.hasPrefix("172.") {
+            let parts = bare.split(separator: ".")
+            if parts.count == 4, let second = Int(parts[1]), (16...31).contains(second) { return true }
+        }
+        if bare.hasPrefix("fc") || bare.hasPrefix("fd") || bare.hasPrefix("fe8") || bare.hasPrefix("fe9") || bare.hasPrefix("fea") || bare.hasPrefix("feb") {
+            if bare.contains(":") { return true }
+        }
+        return false
+    }
+
+    /// The server to call. "Local" must be this Mac, and any other server must be encrypted and not a metadata/private IP,
     /// because the names on screen go there.
     public func server() throws -> URL {
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), let host = url.host?.lowercased(),
@@ -33,6 +47,9 @@ public struct ModelChoice: Codable, Equatable, Sendable {
         let here = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
         if kind == .local, !here { throw BrainError("A local model must run on this Mac, at localhost.") }
         guard scheme == "https" || (scheme == "http" && here) else { throw BrainError("The server address must start with https.") }
+        if kind == .api, Self.isBlockedRemoteHost(host) {
+            throw BrainError("That server address points to a private or link-local IP.")
+        }
         return url
     }
 

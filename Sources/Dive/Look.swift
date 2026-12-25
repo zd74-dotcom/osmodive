@@ -8,8 +8,8 @@ enum Look {
     static var allowed: Bool { CGPreflightScreenCaptureAccess() }
 
     /// Apps whose content never goes into a picture.
-    static func secret(_ bundle: String) -> Bool {
-        bundle.range(of: #"(?i)(1password|agilebits|bitwarden|keychain|com\.apple\.passwords|dashlane|lastpass|keepass|enpass|nordpass|proton\.pass|strongbox)"#, options: .regularExpression) != nil
+    static func secret(_ bundle: String, name: String = "") -> Bool {
+        Privacy.isSensitiveApp(bundle: bundle, name: name)
     }
 
     /// The open windows, front to back. Owners and places only: titles would need a permission and can be private.
@@ -41,11 +41,16 @@ enum Look {
         guard #available(macOS 14, *) else { throw Miss("Looking at pictures needs macOS 14 or later. Names still work.") }
         let filter: SCContentFilter
         if whole {
-            filter = SCContentFilter(display: display, excludingApplications: content.applications.filter { $0.processID == getpid() || secret($0.bundleIdentifier) }, exceptingWindows: [])
+            let excluded = content.windows.filter { w in
+                if let app = w.owningApplication, app.processID == getpid() || secret(app.bundleIdentifier, name: app.applicationName) { return true }
+                return Privacy.isPrivateWindow(title: w.title ?? "")
+            }
+            filter = SCContentFilter(display: display, excludingWindows: excluded)
         } else {
             let own = content.windows.filter { $0.owningApplication?.processID == pid }
             guard let app = own.first?.owningApplication else { throw Miss("There is no window to look at.") }
-            if secret(app.bundleIdentifier) { throw Miss("I never take pictures of password apps.") }
+            if secret(app.bundleIdentifier, name: app.applicationName) { throw Miss("I never take pictures of password, authenticator, or wallet apps.") }
+            if own.contains(where: { Privacy.isPrivateWindow(title: $0.title ?? "") }) { throw Miss("I never take pictures of private browsing windows.") }
             if known {
                 // An open menu can reach past the edge of its window.
                 area = own.filter { $0.windowLayer == Int(CGWindowLevelForKey(.popUpMenuWindow)) }.reduce(window) { $0.union($1.frame) }.intersection(display.frame)

@@ -10,6 +10,7 @@ folder="${OSMODIVE_SIGNING_DIR:-$HOME/Library/Application Support/OsmoDive/signi
 keychain="$folder/osmodive.keychain-db"
 if [ ! -f "$folder/sha1" ]; then
   mkdir -p "$folder"; chmod 700 "$folder"; rm -f "$folder"/{password,osmodive.keychain-db,new.cnf,new.key,new.crt,new.p12}
+  trap 'rm -f "$folder"/new.*' EXIT
   openssl=/usr/bin/openssl   # the one in macOS: its .p12 files open in every version of `security`
   $openssl rand -hex 24 > "$folder/password"
   password="$(<"$folder/password")"

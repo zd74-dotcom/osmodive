@@ -172,7 +172,21 @@ actor Screen {
         return i > 3 ? hash.finalize() : nil
     }
 
+    private func isBlocked(_ front: Front) -> Bool {
+        if Privacy.isSensitiveApp(bundle: front.bundle, name: front.name) { return true }
+        if let app = NSRunningApplication(processIdentifier: front.pid),
+           Privacy.isSensitiveApp(bundle: app.bundleIdentifier ?? "", name: app.localizedName ?? "") {
+            return true
+        }
+        return Privacy.isPrivateWindow(title: title(front))
+    }
+
+    private func isBlocked(_ pid: pid_t) -> Bool {
+        isBlocked(Front(pid: pid, name: "", bundle: ""))
+    }
+
     func scan(_ front: Front, budget: Duration = .milliseconds(300)) -> Shot? {
+        if isBlocked(front) { return nil }
         let began = ContinuousClock.now, deadline = began + budget
         let app = AXUIElementCreateApplication(front.pid)
         guard let window = window(front) else { return nil }
@@ -247,6 +261,7 @@ actor Screen {
 
     /// What is under a point: a control the owner can use, and the words there. Never what is inside a text field.
     func under(_ point: CGPoint, pid: pid_t) -> (item: Item?, text: String)? {
+        if isBlocked(pid) { return nil }
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success, var walk = found else { return nil }
         var owner: pid_t = 0
@@ -284,18 +299,21 @@ actor Screen {
 
     /// The text fields of the front window with what they hold, for the question before a send.
     func fields(_ pid: pid_t) -> [(Target, String)] {
+        if isBlocked(pid) { return [] }
         guard let shot = scan(Front(pid: pid, name: "", bundle: "")) else { return [] }
         return shot.items.filter(\.target.isField).map { ($0.target, copy($0.element, kAXValueAttribute) as? String ?? "") }
     }
 
     /// Test mode only: what stands in the text fields of a window.
     func typed(_ pid: pid_t) -> [String] {
+        if isBlocked(pid) { return [] }
         guard let shot = scan(Front(pid: pid, name: "", bundle: "")) else { return [] }
         return shot.items.filter(\.target.isField).map { copy($0.element, kAXValueAttribute) as? String ?? "" }
     }
 
     /// Plain text shown in a window. Only the Calculator test uses it.
     func texts(_ pid: pid_t) -> [String] {
+        if isBlocked(pid) { return [] }
         guard let window = element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) else { return [] }
         var queue = [window], out: [String] = [], i = 0
         while i < queue.count, i < 300 {
@@ -308,6 +326,7 @@ actor Screen {
     /// What the window says, in reading order, for a request that needs an answer. Never text fields.
     func words(_ pid: pid_t) -> [String] { words(Front(pid: pid, name: "", bundle: "")) }
     func words(_ front: Front) -> [String] {
+        if isBlocked(front) { return [] }
         let deadline = ContinuousClock.now + .milliseconds(500)
         guard let window = window(front) else { return [] }
         let frame = rect(read(window, [kAXPositionAttribute, kAXSizeAttribute]), 0) ?? .infinite
@@ -321,63 +340,6 @@ actor Screen {
             for s in [value, v[1] as? String, v[2] as? String] { if let s = s?.trimmed, s.count > 1, seen.insert(s).inserted { out.append(s) } }
             stack += (v[5] as? [AXUIElement] ?? []).prefix(300).reversed()
         }
-        return out
-    }
-
-    /// Test mode: the window's structure. Roles, text lengths and whether a fixed word is there, never the text.
-    func outline(_ pid: pid_t) -> [String] {
-        let app = AXUIElementCreateApplication(pid)
-        guard let window = Self.main(of: app, self) else { return ["no window"] }
-        var stack = [(window, 0)], out: [String] = []
-        while let (node, depth) = stack.popLast(), out.count < 220 {
-            let texts = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute].map { k in
-                (copy(node, k) as? String).map { "\(k.dropFirst(2).prefix(1))\($0.count)\($0.lowercased().contains("airpods") ? "!" : "")\(["people", "devices", "items", "me", "no location found"].contains($0.lowercased()) ? "=" + $0 : "")" } ?? "" }.filter { !$0.isEmpty }
-            let kids = children(node)
-            out.append("\(String(repeating: " ", count: depth))\(copy(node, kAXRoleAttribute) as? String ?? "?") \(texts.joined(separator: " ")) kids\(kids.count) sel\(copy(node, kAXSelectedAttribute) as? Bool == true ? 1 : 0)")
-            stack += kids.prefix(40).reversed().map { ($0, depth + 1) }
-        }
-        return out
-    }
-
-    /// Inspect mode: sets one flag and reports the answer plus the window's shape.
-    func probe(_ pid: pid_t, flag: String?, on: Bool = true) -> [String: Any] {
-        let app = AXUIElementCreateApplication(pid)
-        var out: [String: Any] = [:]
-        if let flag { out["set"] = AXUIElementSetAttributeValue(app, flag as CFString, on ? kCFBooleanTrue : kCFBooleanFalse).rawValue }
-        out["focused"] = element(app, kAXFocusedWindowAttribute).map { "\(copy($0, kAXRoleAttribute) as? String ?? "?") \(copy($0, kAXSubroleAttribute) as? String ?? "?") kids \(children($0).count)" } ?? "none"
-        out["appkids"] = children(app).map { "\(copy($0, kAXRoleAttribute) as? String ?? "?") kids \(children($0).count)" }
-        for flag in ["AXManualAccessibility", "AXEnhancedUserInterface"] { out[flag] = (copy(app, flag) as? Bool).map { $0 ? "on" : "off" } ?? "none" }
-        let windows = copy(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        out["windows"] = windows.map { w in "\(copy(w, kAXSubroleAttribute) as? String ?? "?") kids \(children(w).count) \(children(w).map { copy($0, kAXRoleAttribute) as? String ?? "?" })" }
-        return out
-    }
-
-    /// Inspect mode: where controls whose names hold these words sit, in the usual scan and in a walk with no limits.
-    /// Writes only those names, cut to 40 characters, never the rest of the window. Reads only: it clicks and sets nothing.
-    func find(_ words: String, _ front: Front) -> [String: Any] {
-        let want = words.lowercased()
-        var out: [String: Any] = ["words": String(words.prefix(40))]
-        if let shot = scan(front) {
-            out["scan"] = ["items": shot.items.count, "complete": shot.complete, "ms": Int(shot.ms),
-                           "hits": shot.targets.enumerated().filter { $0.element.label.lowercased().contains(want) }.map { "\($0.offset + 1) \($0.element.role) \($0.element.label.prefix(40))" }] as [String: Any]
-        }
-        guard let window = window(front) else { out["deep"] = "no window"; return out }
-        let frame = rect(read(window, [kAXPositionAttribute, kAXSizeAttribute]), 0) ?? .infinite
-        let deadline = ContinuousClock.now + .seconds(5)
-        var queue: [(AXUIElement, Int)] = [(window, 0)], i = 0, hits: [String] = []
-        while i < queue.count, i < 50000, .now < deadline {
-            let (node, depth) = queue[i]
-            i += 1
-            let v = read(node, Self.keys)
-            let role = v[0] as? String ?? "?"
-            let own = role == kAXStaticTextRole ? copy(node, kAXValueAttribute) as? String : nil
-            if let name = [own, v[2] as? String, v[3] as? String, v[9] as? String].compactMap({ $0 }).first(where: { $0.lowercased().contains(want) }) {
-                let seen = rect(v, 5).map { $0.intersects(frame) } ?? false
-                hits.append("walk \(i) depth \(depth) \(role) \(v[1] as? String ?? "") kind \(Self.kinds[role] ?? "not listed") on screen \(seen): \(name.prefix(40))")
-            }
-            queue += (v[7] as? [AXUIElement] ?? []).map { ($0, depth + 1) }
-        }
-        out["deep"] = ["nodes": i, "complete": i == queue.count, "hits": Array(hits.prefix(40))] as [String: Any]
         return out
     }
 
