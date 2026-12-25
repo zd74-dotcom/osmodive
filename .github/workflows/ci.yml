@@ -20,7 +20,7 @@ env:
 jobs:
   mac:
     name: macOS (Swift build, tests, and signing)
-    runs-on: macos-26
+    runs-on: macos-26-intel # Intel pool avoids macos-26 arm64 runner capacity timeouts while keeping macOS 26 + Swift 6.2
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate support scripts
