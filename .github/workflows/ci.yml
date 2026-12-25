@@ -36,8 +36,37 @@ jobs:
       - name: Swift version
         run: swift --version
       - name: Build
-        run: swift build
+        run: |
+          set +e
+          swift build >build.log 2>&1
+          rc=$?
+          cat build.log
+          if [ "$rc" -ne 0 ]; then
+            grep -E "error:|fatal error:" build.log | head -n 15 | while IFS= read -r line; do echo "::error::$line"; done
+            tail -n 10 build.log | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          rm -f build.log
+          exit "$rc"
       - name: Test
-        run: swift test
+        run: |
+          set +e
+          swift test >test.log 2>&1
+          rc=$?
+          cat test.log
+          if [ "$rc" -ne 0 ]; then
+            grep -E "error:|✘|failed|Expectation failed|Issue recorded" test.log | head -n 20 | while IFS= read -r line; do echo "::error::$line"; done
+            tail -n 10 test.log | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          rm -f test.log
+          exit "$rc"
       - name: Updates keep the macOS permissions
-        run: Support/test-signing
+        run: |
+          set +e
+          Support/test-signing >signing.log 2>&1
+          rc=$?
+          cat signing.log
+          if [ "$rc" -ne 0 ]; then
+            tail -n 15 signing.log | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          rm -f signing.log
+          exit "$rc"

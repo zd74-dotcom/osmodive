@@ -13,7 +13,7 @@ if [ ! -f "$folder/sha1" ]; then
   trap 'rm -f "$folder"/new.*' EXIT
   openssl=/usr/bin/openssl   # the one in macOS: its .p12 files open in every version of `security`
   $openssl rand -hex 24 > "$folder/password"
-  password="$(<"$folder/password")"
+  password="$(cat "$folder/password")"
   cat > "$folder/new.cnf" <<'CNF'
 [req]
 distinguished_name = name
@@ -40,6 +40,6 @@ CNF
   rm -f "$folder"/new.*
   print -r -- "$sha1" > "$folder/sha1"   # last: without it the next run starts again
 fi
-security unlock-keychain -p "$(<"$folder/password")" "$keychain"
-print -r -- "$(<"$folder/sha1")"
+security unlock-keychain -p "$(cat "$folder/password")" "$keychain"
+print -r -- "$(cat "$folder/sha1")"
 print -r -- "$keychain"
