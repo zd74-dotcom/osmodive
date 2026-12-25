@@ -21,10 +21,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate support scripts
         run: |
+          failed=0
           for s in Support/build-app Support/install Support/keeps-permissions Support/local-signing Support/setup-speech Support/sign-app Support/test-signing; do
-            zsh -n "$s"
+            if ! err="$(zsh -n "$s" 2>&1)"; then
+              echo "::error file=$s::zsh -n failed: ${err//$'\n'/ }"
+              failed=1
+            fi
           done
-          python3 -m py_compile Support/parakeet.py
+          if ! err="$(PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile Support/parakeet.py 2>&1)"; then
+            echo "::error file=Support/parakeet.py::py_compile failed: ${err//$'\n'/ }"
+            failed=1
+          fi
+          exit "$failed"
       - name: Swift version
         run: swift --version
       - name: Build
